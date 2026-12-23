@@ -282,6 +282,9 @@ void addSessionMenuItems(NSMenu* menu, bool contextMenu)
   [menu addItem:NSMenuItem.separatorItem];
   [menu addItemWithTitle:menuText(p_("ContextMenu|", "&Refresh screen"))
                   action:@selector(refreshSession:) keyEquivalent:@""];
+  if (contextMenu)
+    [menu addItemWithTitle:menuText(p_("ContextMenu|", "&Options..."))
+                    action:@selector(showSettings:) keyEquivalent:@""];
   [menu addItemWithTitle:menuText(p_("ContextMenu|", "Connection &info..."))
                   action:@selector(showSessionInfo:) keyEquivalent:@""];
   [menu addItem:NSMenuItem.separatorItem];

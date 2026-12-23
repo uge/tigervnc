@@ -45,14 +45,17 @@
 #include "../vncviewer.h"
 
 #include "CConn.h"
+#include "ConnectWindow.h"
 #include "Prompts.h"
 #include "SessionWindow.h"
+#include "SettingsWindow.h"
 #include "app.h"
 #include "util.h"
 
 static core::LogWriter vlog("main");
 
 static char vncServerName[VNCSERVERNAMELEN] = { '\0' };
+static char defaultServerName[VNCSERVERNAMELEN] = { '\0' };
 
 // The current connection, if any. There is never more than one, as
 // new connections are started as new processes.
@@ -456,6 +459,21 @@ static void startListening()
   });
 }
 
+// Connects to the server we've been told to
+static void startSession()
+{
+  if (strlen(via) > 0) {
+    try {
+      mktunnel();
+    } catch (std::exception& e) {
+      vlog.error("%s", e.what());
+      abort_vncviewer(_("Failure setting up encrypted tunnel:\n\n%s"), e.what());
+    }
+  }
+
+  startConnection(nullptr);
+}
+
 static void startViewer()
 {
   // Check if the server name in reality is a configuration file
@@ -480,20 +498,41 @@ static void startViewer()
   }
 
   if (vncServerName[0] == '\0') {
-    abort_vncviewer("%s", _("No VNC server specified"));
-    return; /* Not reached */
+    showConnectWindow(defaultServerName, ^(const char* server) {
+      strncpy(vncServerName, server, VNCSERVERNAMELEN-1);
+      vncServerName[VNCSERVERNAMELEN-1] = '\0';
+      startSession();
+    });
+    return;
   }
 
-  if (strlen(via) > 0) {
-    try {
-      mktunnel();
-    } catch (std::exception& e) {
-      vlog.error("%s", e.what());
-      abort_vncviewer(_("Failure setting up encrypted tunnel:\n\n%s"), e.what());
-    }
-  }
+  startSession();
+}
 
-  startConnection(nullptr);
+// Every connection has a process of its own
+static void startNewConnection()
+{
+  NSBundle* bundle = NSBundle.mainBundle;
+
+  if ([bundle.bundlePath hasSuffix:@".app"]) {
+    NSWorkspaceOpenConfiguration* config =
+      [NSWorkspaceOpenConfiguration configuration];
+    config.createsNewApplicationInstance = YES;
+    [NSWorkspace.sharedWorkspace
+      openApplicationAtURL:bundle.bundleURL configuration:config
+      completionHandler:^(NSRunningApplication* app, NSError* error) {
+        if (app == nil)
+          vlog.error(_("Error starting new connection: %s"),
+                     error.localizedDescription.UTF8String);
+      }];
+  } else {
+    NSError* error = nil;
+    if (![NSTask launchedTaskWithExecutableURL:bundle.executableURL
+                                     arguments:@[] error:&error
+                            terminationHandler:nil])
+      vlog.error(_("Error starting new connection: %s"),
+                 error.localizedDescription.UTF8String);
+  }
 }
 
 @interface AppDelegate : NSObject <NSApplicationDelegate, NSMenuItemValidation>
@@ -527,6 +566,18 @@ static void startViewer()
 {
   (void)sender;
   about_vncviewer();
+}
+
+- (void)showSettings:(id)sender
+{
+  (void)sender;
+  showSettingsWindow();
+}
+
+- (void)newConnection:(id)sender
+{
+  (void)sender;
+  startNewConnection();
 }
 
 - (void)setScaleMode:(NSMenuItem*)sender
@@ -563,8 +614,43 @@ static void createMenus()
   [menu addItemWithTitle:toNSString(_("About TigerVNC"))
                   action:@selector(showAbout:) keyEquivalent:@""];
   [menu addItem:NSMenuItem.separatorItem];
+  [menu addItemWithTitle:toNSString(_("Options..."))
+                  action:@selector(showSettings:) keyEquivalent:@","];
+  [menu addItem:NSMenuItem.separatorItem];
+  [menu addItemWithTitle:toNSString(_("Hide TigerVNC"))
+                  action:@selector(hide:) keyEquivalent:@"h"];
+  [menu addItemWithTitle:toNSString(_("Hide Others"))
+                  action:@selector(hideOtherApplications:)
+           keyEquivalent:@""];
+  [menu addItemWithTitle:toNSString(_("Show All"))
+                  action:@selector(unhideAllApplications:)
+           keyEquivalent:@""];
+  [menu addItem:NSMenuItem.separatorItem];
   [menu addItemWithTitle:toNSString(_("Quit"))
                   action:@selector(terminate:) keyEquivalent:@"q"];
+
+  menu = addMenu(bar, toNSString(_("File")));
+  [menu addItemWithTitle:toNSString(_("New Connection"))
+                  action:@selector(newConnection:) keyEquivalent:@"n"];
+  [menu addItem:NSMenuItem.separatorItem];
+  [menu addItemWithTitle:toNSString(_("Close"))
+                  action:@selector(performClose:) keyEquivalent:@"w"];
+
+  // Only for our own windows, as the session gets these keys first
+  menu = addMenu(bar, toNSString(_("Edit")));
+  [menu addItemWithTitle:toNSString(_("Undo"))
+                  action:@selector(undo:) keyEquivalent:@"z"];
+  [menu addItemWithTitle:toNSString(_("Redo"))
+                  action:@selector(redo:) keyEquivalent:@"Z"];
+  [menu addItem:NSMenuItem.separatorItem];
+  [menu addItemWithTitle:toNSString(_("Cut"))
+                  action:@selector(cut:) keyEquivalent:@"x"];
+  [menu addItemWithTitle:toNSString(_("Copy"))
+                  action:@selector(copy:) keyEquivalent:@"c"];
+  [menu addItemWithTitle:toNSString(_("Paste"))
+                  action:@selector(paste:) keyEquivalent:@"v"];
+  [menu addItemWithTitle:toNSString(_("Select All"))
+                  action:@selector(selectAll:) keyEquivalent:@"a"];
 
   menu = addMenu(bar, toNSString(_("View")));
   [menu addItemWithTitle:toNSString(_("Sharp (One to One)"))
@@ -576,10 +662,10 @@ static void createMenus()
   addSessionMenuItems(menu, false);
 
   menu = addMenu(bar, toNSString(_("Window")));
-  [menu addItemWithTitle:toNSString(_("Close"))
-                  action:@selector(performClose:) keyEquivalent:@"w"];
   [menu addItemWithTitle:toNSString(_("Minimize"))
                   action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+  [menu addItemWithTitle:toNSString(_("Zoom"))
+                  action:@selector(performZoom:) keyEquivalent:@""];
   NSApp.windowsMenu = menu;
 
   NSApp.mainMenu = bar;
@@ -652,7 +738,6 @@ int main(int argc, char** argv)
   core::LogWriter::setLogParams("*:stderr:30");
 
   /* Load the default parameter settings */
-  char defaultServerName[VNCSERVERNAMELEN] = "";
   try {
     const char* configServerName;
     configServerName = loadViewerParameters(nullptr);
