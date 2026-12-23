@@ -59,7 +59,6 @@ public:
              uint8_t* dst, size_t dstStride,
              const core::Rect& r, bool opaque=true) const;
 
-private:
   struct Axis {
     void init(double scale, int sourceSize);
     void affected(int start, int end, int* outStart, int* outEnd) const;
@@ -72,6 +71,12 @@ private:
     // These always add up to 256
     std::vector<uint16_t> weights;
   };
+
+  // For those that want to do the calculations somewhere else
+  const Axis& horizontal() const { return x; }
+  const Axis& vertical() const { return y; }
+
+private:
 
   void scaleBand(const uint8_t* src, size_t srcStride,
                  uint8_t* dst, size_t dstStride,

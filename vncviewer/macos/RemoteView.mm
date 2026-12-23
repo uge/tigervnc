@@ -20,22 +20,59 @@
 #include <config.h>
 #endif
 
-#import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 
 #include <core/LogWriter.h>
 
 #include "Framebuffer.h"
 #include "RemoteView.h"
+#include "Renderer.h"
 #include "Scaler.h"
+
+#include "../parameters.h"
 
 static core::LogWriter vlog("RemoteView");
 
-// One on screen, one waiting to be shown, and one to draw to
-static const int SURFACE_COUNT = 3;
-
 // Distance on a trackpad that is the same as one step on a wheel
 static const double WHEEL_STEP = 10.0;
+
+// Refreshes without anything to do before we stop following the display
+static const int IDLE_REFRESHES = 3;
+
+// Seconds without anything to do before we free some memory
+static const double TRIM_DELAY = 2.0;
+
+// If nothing has been requested
+static const bool METAL_IS_DEFAULT = false;
+
+@interface RemoteView ()
+- (void)displayRefreshed;
+@end
+
+// The display link keeps its target around, so it can't be the view
+@interface RefreshTarget : NSObject
+- (instancetype)initWithView:(RemoteView*)view;
+- (void)refresh:(id)sender;
+@end
+
+@implementation RefreshTarget {
+  __weak RemoteView* _view;
+}
+
+- (instancetype)initWithView:(RemoteView*)view
+{
+  self = [super init];
+  _view = view;
+  return self;
+}
+
+- (void)refresh:(id)sender
+{
+  (void)sender;
+  [_view displayRefreshed];
+}
+
+@end
 
 @implementation RemoteView {
   RemoteViewHandler* _handler;
@@ -45,16 +82,13 @@ static const double WHEEL_STEP = 10.0;
   Scaler _scaler;
 
   // Only what's visible is drawn, as everything can be huge once enlarged
+  std::unique_ptr<Renderer> _renderer;
   CALayer* _content;
-  // In backing pixels, from the top left corner of the entire session
-  core::Rect _visible;
 
-  IOSurfaceRef _surfaces[SURFACE_COUNT];
-  // What needs to be redrawn, in remote pixels...
-  core::Region _stale[SURFACE_COUNT];
-  // ...unless it was for something else entirely
-  core::Rect _drawn[SURFACE_COUNT];
-  int _current;
+  // Used to never draw more often than the display can show
+  CADisplayLink* _displayLink API_AVAILABLE(macos(14.0));
+  int _idleRefreshes;
+  bool _pending;
 
   NSCursor* _cursor;
   double _wheelX, _wheelY;
@@ -67,22 +101,20 @@ static const double WHEEL_STEP = 10.0;
     return nil;
 
   _handler = handler;
-  _current = -1;
 
   self.wantsLayer = YES;
   self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawOnSetNeedsDisplay;
   self.layer.opaque = YES;
 
-  // This should always match the display perfectly, so that nothing more
-  // is done to our pixels
-  _content = [CALayer layer];
-  _content.opaque = YES;
-  _content.contentsGravity = kCAGravityResize;
-  _content.magnificationFilter = kCAFilterNearest;
-  _content.minificationFilter = kCAFilterNearest;
-  _content.actions = @{ @"contents": NSNull.null, @"bounds": NSNull.null,
-                        @"position": NSNull.null };
-  [self.layer addSublayer:_content];
+  if (renderer != "cpu") {
+    if ((renderer == "metal") || METAL_IS_DEFAULT)
+      _renderer = createMetalRenderer();
+    if ((_renderer == nullptr) && (renderer == "metal"))
+      vlog.error("Metal cannot be used, so using the CPU instead");
+  }
+  if (_renderer == nullptr)
+    _renderer = createCpuRenderer();
+  [self addContentLayer];
 
   [self addTrackingArea:
     [[NSTrackingArea alloc]
@@ -96,8 +128,10 @@ static const double WHEEL_STEP = 10.0;
 
 - (void)dealloc
 {
+  if (@available(macOS 14.0, *))
+    [_displayLink invalidate];
   [NSNotificationCenter.defaultCenter removeObserver:self];
-  [self releaseSurfaces];
+  [NSObject cancelPreviousPerformRequestsWithTarget:self];
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -105,56 +139,24 @@ static const double WHEEL_STEP = 10.0;
 - (BOOL)wantsUpdateLayer { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 
-- (void)releaseSurfaces
+- (void)addContentLayer
 {
-  for (int i = 0; i < SURFACE_COUNT; i++) {
-    if (_surfaces[i] != nullptr)
-      CFRelease(_surfaces[i]);
-    _surfaces[i] = nullptr;
-  }
-  _current = -1;
-}
+  _content = _renderer->layer();
 
-- (IOSurfaceRef)createSurface
-{
-  IOSurfaceRef surface;
-  size_t stride;
-  CGColorSpaceRef space;
-
-  stride = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow,
-                                  (size_t)_visible.width() * 4);
-
-  NSDictionary* properties = @{
-    (id)kIOSurfaceWidth: @(_visible.width()),
-    (id)kIOSurfaceHeight: @(_visible.height()),
-    (id)kIOSurfaceBytesPerElement: @4,
-    (id)kIOSurfaceBytesPerRow: @(stride),
-    (id)kIOSurfacePixelFormat: @((unsigned)kCVPixelFormatType_32BGRA),
-  };
-
-  surface = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
-  if (surface == nullptr) {
-    vlog.error("Failed to create a %dx%d surface",
-               _visible.width(), _visible.height());
-    return nullptr;
-  }
-
-  // We don't know anything about the colours of the session, so avoid
-  // any conversion by claiming it is the same as the display
-  space = self.window.colorSpace.CGColorSpace;
-  if (space != nullptr) {
-    CFPropertyListRef data = CGColorSpaceCopyPropertyList(space);
-    if (data != nullptr) {
-      IOSurfaceSetValue(surface, kIOSurfaceColorSpace, data);
-      CFRelease(data);
-    }
-  }
-
-  return surface;
+  // This should always match the display perfectly, so that nothing more
+  // is done to our pixels
+  _content.opaque = YES;
+  _content.contentsGravity = kCAGravityResize;
+  _content.magnificationFilter = kCAFilterNearest;
+  _content.minificationFilter = kCAFilterNearest;
+  _content.actions = @{ @"contents": NSNull.null, @"bounds": NSNull.null,
+                        @"position": NSNull.null,
+                        @"contentsScale": NSNull.null };
+  [self.layer addSublayer:_content];
 }
 
 // Figures out what part of the session can be seen
-- (void)updateVisible
+- (core::Rect)visiblePixels
 {
   double backing = _scale.backingPerPoint();
   NSRect rect = self.visibleRect;
@@ -164,93 +166,109 @@ static const double WHEEL_STEP = 10.0;
   visible.tl.y = floor(NSMinY(rect) * backing + 1e-3);
   visible.br.x = ceil(NSMaxX(rect) * backing - 1e-3);
   visible.br.y = ceil(NSMaxY(rect) * backing - 1e-3);
-  visible = visible.intersect(core::Rect(0, 0, _scaler.width(),
-                                         _scaler.height()));
 
-  if ((visible.width() != _visible.width()) ||
-      (visible.height() != _visible.height()))
-    [self releaseSurfaces];
-  _visible = visible;
+  return visible.intersect(core::Rect(0, 0, _scaler.width(),
+                                      _scaler.height()));
+}
+
+- (BOOL)isShown
+{
+  return (self.window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+}
+
+- (void)draw
+{
+  double backing = _scale.backingPerPoint();
+  core::Region damage;
+  core::Rect visible;
+  NSRect frame;
+
+  _pending = false;
+
+  if (_framebuffer == nullptr)
+    return;
+
+  // We'll get back here once someone can see us
+  if (![self isShown]) {
+    _pending = true;
+    return;
+  }
+
+  visible = [self visiblePixels];
+  if (visible.is_empty())
+    return;
+
+  _framebuffer->getDamage(&damage);
+  frame = [self convertRectToLayer:
+    NSMakeRect(visible.tl.x / backing, visible.tl.y / backing,
+               visible.width() / backing, visible.height() / backing)];
+
+  switch (_renderer->draw(damage, visible, frame, backing)) {
+  case Renderer::Done:
+    break;
+  case Renderer::Busy:
+    _pending = true;
+    [self followDisplay];
+    break;
+  case Renderer::Failed:
+    vlog.error("Switching to drawing using the CPU");
+    [_content removeFromSuperlayer];
+    _renderer = createCpuRenderer();
+    [self addContentLayer];
+    _renderer->setColorSpace(self.window.colorSpace.CGColorSpace);
+    _renderer->setSource(_framebuffer, &_scaler);
+    _renderer->draw(damage, visible, frame, backing);
+    break;
+  }
 }
 
 - (void)updateLayer
 {
-  core::Region damage;
-  IOSurfaceRef surface;
-  uint8_t* data;
-  size_t stride;
-  const uint8_t* source;
-  int sourceStride;
-  double backing;
-  int next;
+  [self draw];
+  [self followDisplay];
+}
 
-  if (_framebuffer == nullptr) {
-    _content.contents = nil;
-    return;
-  }
+- (void)followDisplay
+{
+  _idleRefreshes = 0;
 
-  [self updateVisible];
-  if (_visible.is_empty())
-    return;
-
-  _framebuffer->getDamage(&damage);
-  for (core::Region& stale : _stale)
-    stale.assign_union(damage);
-
-  if ((_current != -1) && _stale[_current].is_empty() &&
-      (_drawn[_current] == _visible))
-    return;
-
-  // Avoid anything the window server is still using
-  next = -1;
-  for (int i = 1; i <= SURFACE_COUNT; i++) {
-    int candidate = (_current + i) % SURFACE_COUNT;
-    if (candidate == _current)
-      continue;
-    if ((_surfaces[candidate] == nullptr) ||
-        !IOSurfaceIsInUse(_surfaces[candidate])) {
-      next = candidate;
-      break;
+  if (@available(macOS 14.0, *)) {
+    if (_displayLink == nil) {
+      _displayLink = [self displayLinkWithTarget:[[RefreshTarget alloc]
+                                                   initWithView:self]
+                                        selector:@selector(refresh:)];
+      [_displayLink addToRunLoop:NSRunLoop.mainRunLoop
+                         forMode:NSRunLoopCommonModes];
     }
-    if (next == -1)
-      next = candidate;
-  }
-
-  if (_surfaces[next] == nullptr) {
-    _surfaces[next] = [self createSurface];
-    if (_surfaces[next] == nullptr)
-      return;
-    _drawn[next].clear();
-  }
-
-  surface = _surfaces[next];
-  source = _framebuffer->getBuffer(_framebuffer->getRect(), &sourceStride);
-
-  IOSurfaceLock(surface, 0, nullptr);
-  data = (uint8_t*)IOSurfaceGetBaseAddress(surface);
-  stride = IOSurfaceGetBytesPerRow(surface);
-  if (_drawn[next] != _visible) {
-    _scaler.scale(source, sourceStride * 4, data, stride, _visible);
+    _displayLink.paused = NO;
   } else {
-    std::vector<core::Rect> rects;
-    _stale[next].get_rects(&rects);
-    for (const core::Rect& r : rects) {
-      core::Rect out = _scaler.affected(r).intersect(_visible);
-      _scaler.scale(source, sourceStride * 4,
-                    data + (out.tl.y - _visible.tl.y) * stride +
-                    (out.tl.x - _visible.tl.x) * 4, stride, out);
-    }
+    dispatch_async(dispatch_get_main_queue(), ^{ [self displayRefreshed]; });
   }
-  IOSurfaceUnlock(surface, 0, nullptr);
-  _drawn[next] = _visible;
-  _stale[next].clear();
-  _current = next;
+}
 
-  backing = _scale.backingPerPoint();
-  _content.frame = [self convertRectToLayer:
-    NSMakeRect(_visible.tl.x / backing, _visible.tl.y / backing,
-               _visible.width() / backing, _visible.height() / backing)];
-  _content.contents = (__bridge id)surface;
+- (void)displayRefreshed
+{
+  if ((_pending || _renderer->failed()) && [self isShown]) {
+    _idleRefreshes = 0;
+    [self draw];
+    return;
+  }
+
+  // Don't keep waking up when there is nothing to do
+  if (++_idleRefreshes >= IDLE_REFRESHES) {
+    if (@available(macOS 14.0, *))
+      _displayLink.paused = YES;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                             selector:@selector(trim)
+                                               object:nil];
+    [self performSelector:@selector(trim) withObject:nil
+               afterDelay:TRIM_DELAY];
+  }
+}
+
+- (void)trim
+{
+  _renderer->trim();
 }
 
 - (void)viewDidMoveToSuperview
@@ -260,7 +278,9 @@ static const double WHEEL_STEP = 10.0;
   [super viewDidMoveToSuperview];
 
   // We need to know when other parts of the session becomes visible
-  [center removeObserver:self];
+  for (NSNotificationName name in @[NSViewBoundsDidChangeNotification,
+                                    NSViewFrameDidChangeNotification])
+    [center removeObserver:self name:name object:nil];
   if (self.superview == nil)
     return;
   self.superview.postsBoundsChangedNotifications = YES;
@@ -269,6 +289,28 @@ static const double WHEEL_STEP = 10.0;
                                     NSViewFrameDidChangeNotification])
     [center addObserver:self selector:@selector(visibleChanged:)
                    name:name object:self.superview];
+}
+
+- (void)viewDidMoveToWindow
+{
+  NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+
+  [super viewDidMoveToWindow];
+
+  [center removeObserver:self
+                    name:NSWindowDidChangeOcclusionStateNotification
+                  object:nil];
+  if (@available(macOS 14.0, *)) {
+    [_displayLink invalidate];
+    _displayLink = nil;
+  }
+  if (self.window == nil)
+    return;
+
+  [center addObserver:self selector:@selector(visibleChanged:)
+                 name:NSWindowDidChangeOcclusionStateNotification
+               object:self.window];
+  _renderer->setColorSpace(self.window.colorSpace.CGColorSpace);
 }
 
 - (void)visibleChanged:(NSNotification*)notification
@@ -280,7 +322,8 @@ static const double WHEEL_STEP = 10.0;
 - (void)setFramebuffer:(Framebuffer*)framebuffer
 {
   _framebuffer = framebuffer;
-  [self releaseSurfaces];
+  if (_framebuffer == nullptr)
+    _renderer->setSource(nullptr, nullptr);
   [self updateSize];
   self.needsDisplay = YES;
 }
@@ -298,9 +341,7 @@ static const double WHEEL_STEP = 10.0;
 
   _scaler = Scaler(_scale.backingPerPixel(), _framebuffer->width(),
                    _framebuffer->height());
-  // Everything has to be redrawn, even if it is the same size
-  for (core::Rect& drawn : _drawn)
-    drawn.clear();
+  _renderer->setSource(_framebuffer, &_scaler);
   self.needsDisplay = YES;
 
   [self setFrameSize:NSMakeSize(_scale.sizeInPoints(_framebuffer->width()),
@@ -310,7 +351,20 @@ static const double WHEEL_STEP = 10.0;
 
 - (void)updateContents
 {
-  self.needsDisplay = YES;
+  bool following = false;
+
+  if (@available(macOS 14.0, *))
+    following = (_displayLink != nil) && !_displayLink.paused;
+
+  _pending = true;
+  if (![self isShown])
+    return;
+
+  // Show things right away if it has been quiet, but after that there is no
+  // point in drawing more than once for each refresh of the display
+  if (!following)
+    [self draw];
+  [self followDisplay];
 }
 
 - (void)viewDidChangeBackingProperties
@@ -318,7 +372,7 @@ static const double WHEEL_STEP = 10.0;
   [super viewDidChangeBackingProperties];
 
   // This can also be a new colour space
-  [self releaseSurfaces];
+  _renderer->setColorSpace(self.window.colorSpace.CGColorSpace);
   self.needsDisplay = YES;
 
   _handler->viewBackingChanged();

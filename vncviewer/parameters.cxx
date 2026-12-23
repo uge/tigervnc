@@ -175,6 +175,11 @@ ZoomParameter
 core::AliasParameter
   hiDPIMode("HiDPIMode",
             "Alias for Zoom, where Native is 100 and 2x is 200", &zoom);
+core::EnumParameter
+  renderer("Renderer",
+           "What to use for drawing, for troubleshooting. Should be either "
+           "auto, cpu or metal, which all look the same",
+           {"auto", "cpu", "metal"}, "auto");
 #endif
 core::StringParameter
   desktopSize("DesktopSize",

@@ -61,6 +61,7 @@ extern MonitorIndicesParameter fullScreenSelectedMonitors;
 #ifdef __APPLE__
 extern ZoomParameter zoom;
 extern core::AliasParameter hiDPIMode; // deprecated
+extern core::EnumParameter renderer;
 #endif
 extern core::StringParameter desktopSize;
 extern core::StringParameter geometry;
