@@ -5,6 +5,7 @@ add_executable(vncviewer
   app.mm
   CConn.mm
   Framebuffer.cxx
+  KeyboardGrab.mm
   Monitors.mm
   Prompts.mm
   RemoteView.mm
@@ -17,7 +18,8 @@ add_executable(vncviewer
   ../parameters.cxx)
 
 set_source_files_properties(
-  app.mm CConn.mm Monitors.mm Prompts.mm RemoteView.mm SessionWindow.mm
+  app.mm CConn.mm KeyboardGrab.mm Monitors.mm Prompts.mm RemoteView.mm
+  SessionWindow.mm
   PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
 target_include_directories(vncviewer SYSTEM PUBLIC ${Intl_INCLUDE_DIR})

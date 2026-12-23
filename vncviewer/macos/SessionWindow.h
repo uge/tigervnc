@@ -36,9 +36,14 @@ class CConn;
 class Framebuffer;
 class SessionWindow;
 
-@interface SessionWindowDelegate : NSObject <NSWindowDelegate>
+// This also handles all menu actions that are for the session
+@interface SessionWindowDelegate : NSObject <NSWindowDelegate,
+                                             NSMenuItemValidation>
 @property SessionWindow* owner;
 @end
+
+// Adds the menu entries that are for the current session
+void addSessionMenuItems(NSMenu* menu, bool contextMenu);
 
 // The window for an established session
 
@@ -56,6 +61,13 @@ public:
   void updateCaption();
   void resizeFramebuffer(int width, int height);
   void setLEDState(unsigned state);
+  void setDesktopSizeDone(unsigned result);
+  void setCursor();
+  void setCursorPos(const core::Point& pos);
+
+  void handleClipboardRequest();
+  void handleClipboardAnnounce(bool available);
+  void handleClipboardData(const char* data);
 
   // Something has changed in the settings
   void handleOptions();
@@ -63,6 +75,21 @@ public:
   // Window events
   void windowBecameKey();
   void windowResignedKey();
+  void windowResized();
+  void windowWillChangeFullScreen();
+  void windowChangedFullScreen(bool success);
+  void screensChanged();
+
+  // Actions
+  bool isFullScreen();
+  void setFullScreen(bool enable);
+  void minimize();
+  void resizeToSession();
+  void toggleMenuKey(bool alt);
+  bool isMenuKeyDown(bool alt) { return alt ? menuAltKey : menuCtrlKey; }
+  void sendCtrlAltDel();
+  void refresh();
+  void showInfo();
 
   NSWindow* getWindow() { return window; }
 
@@ -83,12 +110,38 @@ protected:
 
 private:
   void updateScale();
+  void updateCursor();
+  void updateShortcuts();
+  void fitWindow();
+
+  void remoteResize();
+  void resizeTimeout(core::Timer* t);
+
+  std::set<int> fullScreenMonitors();
+  void enterMultiMonitor(const std::set<int>& monitors);
+  void leaveMultiMonitor();
+
+  void edgeScroll(core::Timer* t);
+
+  void grabKeyboard();
+  void ungrabKeyboard();
+  void popupContextMenu();
+  // Returns true if the key was handled
+  bool handleShortcut(int systemKeyCode, uint32_t keyCode,
+                      uint32_t keySym);
+
+  void checkClipboard(core::Timer* t);
+  void announceClipboard(bool available);
+
+  void addTip(NSString* text);
+  void showNextTip(core::Timer* t);
 
   // Returns true if the event was for the session
   bool handleKeyEvent(NSEvent* event);
   void sendKeyPress(int systemKeyCode,
                     uint32_t keyCode, uint32_t keySym);
   void sendKeyRelease(int systemKeyCode);
+  void releaseKeys();
   void resetKeyboard();
   void pushLEDState();
 
@@ -114,6 +167,34 @@ private:
   core::Point lastPointerPos;
   uint16_t lastButtonMask;
   core::MethodTimer<SessionWindow> pointerTimer;
+
+  bool menuCtrlKey, menuAltKey;
+  ShortcutHandler shortcutHandler;
+  bool shortcutBypass, shortcutActive;
+  bool keyboardGrabbed;
+
+  bool firstUpdate;
+  bool pendingRemoteResize;
+  bool sentDesktopSize;
+  struct timeval lastResize;
+  core::MethodTimer<SessionWindow> resizeTimer;
+
+  // On our way in to, or out of, full screen
+  bool changingFullScreen;
+  // Our own full screen, as the one in macOS is limited to one monitor
+  bool multiMonitor;
+  NSRect savedFrame;
+  NSWindowStyleMask savedStyle;
+
+  core::MethodTimer<SessionWindow> edgeScrollTimer;
+
+  NSInteger clipboardCount;
+  bool pendingClientClipboard;
+  core::MethodTimer<SessionWindow> clipboardTimer;
+
+  NSMutableArray<NSString*>* tips;
+  NSView* currentTip;
+  core::MethodTimer<SessionWindow> tipTimer;
 };
 
 #endif

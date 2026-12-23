@@ -48,6 +48,7 @@ public:
 // Get new contents from the framebuffer
 - (void)updateContents;
 
+// No cursor means the normal system one
 - (void)setRemoteCursor:(NSCursor*)cursor;
 
 @property (readonly) uint16_t buttonMask;

@@ -46,6 +46,7 @@
 
 #include "CConn.h"
 #include "Prompts.h"
+#include "SessionWindow.h"
 #include "app.h"
 #include "util.h"
 
@@ -570,6 +571,9 @@ static void createMenus()
                   action:@selector(setScaleMode:) keyEquivalent:@""].tag = 0;
   [menu addItemWithTitle:toNSString(_("Enlarged (2x)"))
                   action:@selector(setScaleMode:) keyEquivalent:@""].tag = 1;
+
+  menu = addMenu(bar, toNSString(_("Session")));
+  addSessionMenuItems(menu, false);
 
   menu = addMenu(bar, toNSString(_("Window")));
   [menu addItemWithTitle:toNSString(_("Close"))

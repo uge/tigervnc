@@ -429,6 +429,8 @@ void CConn::setExtendedDesktopSize(unsigned reason, unsigned result,
 {
   CConnection::setExtendedDesktopSize(reason, result, w, h, layout);
 
+  if (reason == rfb::reasonClient)
+    desktop->setDesktopSizeDone(result);
 }
 
 // setName() is called when the desktop name changes
@@ -523,11 +525,12 @@ void CConn::setCursor(int width, int height, const core::Point& hotspot,
 {
   CConnection::setCursor(width, height, hotspot, data);
 
+  desktop->setCursor();
 }
 
 void CConn::setCursorPos(const core::Point& pos)
 {
-  (void)pos;
+  desktop->setCursorPos(pos);
 }
 
 void CConn::setLEDState(unsigned int state)
@@ -539,16 +542,17 @@ void CConn::setLEDState(unsigned int state)
 
 void CConn::handleClipboardRequest()
 {
+  desktop->handleClipboardRequest();
 }
 
 void CConn::handleClipboardAnnounce(bool available)
 {
-  (void)available;
+  desktop->handleClipboardAnnounce(available);
 }
 
 void CConn::handleClipboardData(const char* data)
 {
-  (void)data;
+  desktop->handleClipboardData(data);
 }
 
 

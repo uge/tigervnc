@@ -19,6 +19,8 @@
 #ifndef __MACOS_UTIL_H__
 #define __MACOS_UTIL_H__
 
+#include <string>
+
 #import <Foundation/Foundation.h>
 
 // Never returns nil, even for things that aren't valid UTF-8
@@ -29,6 +31,11 @@ static inline NSString* toNSString(const char* str)
     ret = [NSString stringWithCString:str
                              encoding:NSISOLatin1StringEncoding];
   return ret ? ret : @"";
+}
+
+static inline NSString* toNSString(const std::string& text)
+{
+  return toNSString(text.c_str());
 }
 
 #endif
