@@ -165,13 +165,16 @@ MonitorIndicesParameter
                              "screen when -FullScreenMode=Selected.",
                              {1});
 #ifdef __APPLE__
-core::EnumParameter
+ZoomParameter
+  zoom("Zoom",
+       "How large to show the session, as the number of physical pixels "
+       "of the display used for each remote pixel, in percent. 100 is the "
+       "sharpest, and any value from 50 to 400 can be used. Fit makes the "
+       "entire session as large as possible in the window",
+       "100");
+core::AliasParameter
   hiDPIMode("HiDPIMode",
-            "How to show the session on a HiDPI (Retina) display. Native "
-            "uses one physical pixel for each remote pixel, and 2x "
-            "enlarges each remote pixel to the normal size of things on "
-            "the display. Should be either Native or 2x",
-            {"Native", "2x"}, "Native");
+            "Alias for Zoom, where Native is 100 and 2x is 200", &zoom);
 #endif
 core::StringParameter
   desktopSize("DesktopSize",
@@ -283,7 +286,7 @@ static core::VoidParameter* parameterArray[] = {
   &fullScreenMode,
   &fullScreenSelectedMonitors,
 #ifdef __APPLE__
-  &hiDPIMode,
+  &zoom,
 #endif
   /* Input */
   &viewOnly,
@@ -303,6 +306,9 @@ static core::VoidParameter* parameterArray[] = {
 
 static core::VoidParameter* readOnlyParameterArray[] = {
   &fullScreenAllMonitors,
+#ifdef __APPLE__
+  &hiDPIMode,
+#endif
   &dotWhenNoCursor
 };
 

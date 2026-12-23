@@ -59,6 +59,15 @@ static const unsigned MODIFIERS[] = {
   ShortcutHandler::Alt, ShortcutHandler::Super,
 };
 
+static const int ZOOMS[] = { 50, 75, 100, 125, 150, 175, 200, 250, 300, 400 };
+
+static NSString* zoomTitle(double percent)
+{
+  if (percent == 100)
+    return [toNSString(_("Actual Pixels")) stringByAppendingString:@" (100%)"];
+  return [NSString stringWithFormat:@"%g%%", percent];
+}
+
 @interface SettingsWindowController : NSWindowController
 @end
 
@@ -86,7 +95,7 @@ static SettingsWindowController* controller;
   NSTextField* _shortcutHelp;
 
   // Display
-  NSPopUpButton *_scaleMode, *_displayMode;
+  NSPopUpButton *_zoom, *_displayMode;
   NSMutableArray<NSButton*>* _monitors;
   NSButton* _remoteResize;
 
@@ -235,8 +244,10 @@ static NSTextField* pathField()
   NSMutableArray* views;
   NSArray<NSScreen*>* screens;
 
-  _scaleMode = [self popup:@[toNSString(_("Sharp (One to One)")),
-                             toNSString(_("Enlarged (2x)"))]];
+  _zoom = [self popup:@[]];
+  for (int percent : ZOOMS)
+    [_zoom addItemWithTitle:zoomTitle(percent)];
+  [_zoom addItemWithTitle:toNSString(_("Fit to Window"))];
   _remoteResize =
     [self check:_("Resize remote session to match the window")];
   _displayMode = [self popup:@[
@@ -246,7 +257,7 @@ static NSTextField* pathField()
     toNSString(_("Full screen on selected monitor(s)"))]];
 
   views = [NSMutableArray arrayWithArray:@[
-    header(_("Retina displays")), _scaleMode,
+    header(_("Zoom")), _zoom,
     header(_("Remote session")), _remoteResize,
     header(_("Display mode")), _displayMode]];
 
@@ -572,7 +583,21 @@ static void setOn(NSButton* button, bool on)
     setOn(_modifiers[i], mask & MODIFIERS[i]);
 
   /* Display */
-  [_scaleMode selectItemAtIndex:hiDPIMode == "2x" ? 1 : 0];
+  for (NSUInteger i = 0; i < sizeof(ZOOMS)/sizeof(*ZOOMS); i++)
+    _zoom.itemArray[i].representedObject = @(ZOOMS[i]);
+  if (zoom.isFit()) {
+    [_zoom selectItem:_zoom.lastItem];
+  } else {
+    NSInteger index =
+      [_zoom indexOfItemWithRepresentedObject:@(zoom.percent())];
+    if (index == -1) {
+      // Something custom
+      [_zoom addItemWithTitle:zoomTitle(zoom.percent())];
+      _zoom.lastItem.representedObject = @(zoom.percent());
+      index = _zoom.numberOfItems - 1;
+    }
+    [_zoom selectItemAtIndex:index];
+  }
   setOn(_remoteResize, remoteResize);
   if (!fullScreen)
     [_displayMode selectItemAtIndex:0];
@@ -690,7 +715,11 @@ static void setOn(NSButton* button, bool on)
   shortcutModifiers.setParam(modifiers);
 
   /* Display */
-  hiDPIMode.setParam(_scaleMode.indexOfSelectedItem == 1 ? "2x" : "Native");
+  if (_zoom.selectedItem.representedObject == nil)
+    zoom.setParam("Fit");
+  else
+    zoom.setPercent([_zoom.selectedItem.representedObject doubleValue]);
+  remember_zoom();
   remoteResize.setParam(isOn(_remoteResize));
   fullScreen.setParam(_displayMode.indexOfSelectedItem != 0);
   switch (_displayMode.indexOfSelectedItem) {

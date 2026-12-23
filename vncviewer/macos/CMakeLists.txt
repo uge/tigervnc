@@ -10,8 +10,10 @@ add_executable(vncviewer
   Monitors.mm
   Prompts.mm
   RemoteView.mm
+  Scaler.cxx
   SessionWindow.mm
   SettingsWindow.mm
+  ZoomParameter.cxx
   ../EmulateMB.cxx
   ../KeyboardMacOS.mm
   ../ShortcutHandler.cxx

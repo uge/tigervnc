@@ -23,7 +23,9 @@
 //  * Points:         What AppKit uses for all layout and events
 //  * Backing pixels: The physical pixels of the (possibly scaled) display
 //
-// All conversions between them should be done by this class.
+// The zoom is the number of backing pixels used for each remote pixel, and
+// it can be any fraction. All conversions between these should be done by
+// this class.
 
 #ifndef __PIXELSCALE_H__
 #define __PIXELSCALE_H__
@@ -34,35 +36,50 @@
 
 #include <core/Rect.h>
 
+#include "Scaler.h"
+
 class PixelScale {
 public:
-  enum Mode {
-    Native, // One remote pixel is one backing pixel
-    Double, // One remote pixel is one point
-  };
-
-  PixelScale(Mode mode_=Native, double backing_=1.0)
-    : mode(mode_), backing(backing_ < 1.0 ? 1.0 : backing_) {}
+  PixelScale(double zoom_=1.0, double backing_=1.0)
+    : zoom(zoom_ > 0.0 ? zoom_ : 1.0),
+      backing(backing_ < 1.0 ? 1.0 : backing_) {}
 
   bool operator==(const PixelScale& o) const {
-    return mode == o.mode && backing == o.backing;
+    return zoom == o.zoom && backing == o.backing;
   }
   bool operator!=(const PixelScale& o) const { return !(*this == o); }
 
   double backingPerPoint() const { return backing; }
-  double pixelsPerPoint() const { return mode == Native ? backing : 1.0; }
-  double backingPerPixel() const { return backing / pixelsPerPoint(); }
+  double backingPerPixel() const { return zoom; }
 
-  // Exact size/position. This is always on a backing pixel boundary, but
-  // not always a whole number of points.
-  double toPoints(double pixels) const { return pixels / pixelsPerPoint(); }
+  // The zoom that makes a session as large as possible in an area
+  static double fit(double width, double height, double backing_,
+                    int sessionWidth, int sessionHeight) {
+    return std::min(std::max(width * backing_, 1.0) / sessionWidth,
+                    std::max(height * backing_, 1.0) / sessionHeight);
+  }
+
+  // Exact position of a remote pixel, which can be a part of a point
+  double toPoints(double pixels) const { return pixels * zoom / backing; }
+
+  // Size of the entire session. This is always a whole number of backing
+  // pixels, but not always a whole number of points.
+  double sizeInPoints(int pixels) const {
+    return Scaler::scaledSize(zoom, pixels) / backing;
+  }
 
   // Whole points needed to fit a number of pixels, e.g. for windows
-  int toWholePoints(int pixels) const { return (int)ceil(toPoints(pixels)); }
+  int toWholePoints(int pixels) const {
+    return (int)ceil(sizeInPoints(pixels));
+  }
 
   // Whole pixels that fit in a size
   int toPixels(double points) const {
-    return (int)floor(points * pixelsPerPoint() + 1e-6);
+    int available = (int)floor(points * backing + 1e-6);
+    int pixels = (int)floor((available + 0.5) / zoom);
+    while ((pixels > 0) && (Scaler::scaledSize(zoom, pixels) > available))
+      pixels--;
+    return pixels;
   }
 
   // The size of session to request for an area of the given size. An area
@@ -76,8 +93,8 @@ public:
 
   // The remote pixel that is found at a position, limited to the session
   core::Point pixelAt(double x, double y, int width, int height) const {
-    int px = (int)floor(x * pixelsPerPoint());
-    int py = (int)floor(y * pixelsPerPoint());
+    int px = (int)floor(x * backing / zoom + 1e-6);
+    int py = (int)floor(y * backing / zoom + 1e-6);
     return core::Point(std::max(0, std::min(px, width - 1)),
                        std::max(0, std::min(py, height - 1)));
   }
@@ -88,7 +105,7 @@ public:
   }
 
 private:
-  Mode mode;
+  double zoom;
   double backing;
 };
 

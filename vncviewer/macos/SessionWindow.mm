@@ -72,6 +72,12 @@ static const int EDGE_SCROLL_INTERVAL = 16;
 // macOS has no notification for a changed clipboard
 static const int CLIPBOARD_INTERVAL = 500;
 
+// The zoom levels that can be picked directly...
+static const int MENU_ZOOMS[] = { 100, 125, 150, 175, 200 };
+// ...and those that are used when going in and out
+static const double ZOOM_STEPS[] = { 50, 67, 75, 80, 90, 100, 110, 125, 150,
+                                     175, 200, 250, 300, 350, 400 };
+
 @interface TipView : NSTextField
 @end
 
@@ -181,6 +187,40 @@ static const int CLIPBOARD_INTERVAL = 500;
     self.owner->resizeToSession();
 }
 
+- (void)setZoom:(NSMenuItem*)sender
+{
+  if (self.owner != nullptr)
+    self.owner->setZoom(sender.tag);
+}
+
+- (void)setZoomFit:(id)sender
+{
+  (void)sender;
+  if (self.owner != nullptr)
+    self.owner->setZoomFit();
+}
+
+- (void)setZoomCustom:(id)sender
+{
+  (void)sender;
+  if (self.owner != nullptr)
+    self.owner->askZoom();
+}
+
+- (void)zoomIn:(id)sender
+{
+  (void)sender;
+  if (self.owner != nullptr)
+    self.owner->stepZoom(1);
+}
+
+- (void)zoomOut:(id)sender
+{
+  (void)sender;
+  if (self.owner != nullptr)
+    self.owner->stepZoom(-1);
+}
+
 - (void)toggleMenuKey:(NSMenuItem*)sender
 {
   if (self.owner != nullptr)
@@ -222,6 +262,27 @@ static const int CLIPBOARD_INTERVAL = 500;
   if (item.action == @selector(toggleSessionFullScreen:))
     item.state = self.owner->isFullScreen() ? NSControlStateValueOn
                                             : NSControlStateValueOff;
+  if (item.action == @selector(setZoom:))
+    item.state = !zoom.isFit() && (zoom.percent() == item.tag) ?
+                 NSControlStateValueOn : NSControlStateValueOff;
+  if (item.action == @selector(setZoomFit:))
+    item.state = zoom.isFit() ? NSControlStateValueOn
+                              : NSControlStateValueOff;
+  if (item.action == @selector(setZoomCustom:)) {
+    bool custom = !zoom.isFit();
+    for (int percent : MENU_ZOOMS)
+      custom = custom && (zoom.percent() != percent);
+    item.state = custom ? NSControlStateValueOn : NSControlStateValueOff;
+    item.title = custom ?
+      [NSString stringWithFormat:@"%@ (%g%%)...", toNSString(_("Custom")),
+       zoom.percent()] :
+      [toNSString(_("Custom")) stringByAppendingString:@"..."];
+  }
+  if (item.action == @selector(zoomIn:))
+    return self.owner->currentZoom() < ZoomParameter::MAX;
+  if (item.action == @selector(zoomOut:))
+    return self.owner->currentZoom() > ZoomParameter::MIN;
+
   if (item.action == @selector(toggleMenuKey:)) {
     item.state = self.owner->isMenuKeyDown(item.tag == 1) ?
                  NSControlStateValueOn : NSControlStateValueOff;
@@ -272,6 +333,12 @@ void addSessionMenuItems(NSMenu* menu, bool contextMenu)
   [menu addItemWithTitle:menuText(p_("ContextMenu|",
                                      "Resize &window to session"))
                   action:@selector(resizeToSession:) keyEquivalent:@""];
+  if (contextMenu) {
+    item = [menu addItemWithTitle:toNSString(_("Zoom")) action:nil
+                    keyEquivalent:@""];
+    item.submenu = [[NSMenu alloc] init];
+    addZoomMenuItems(item.submenu, true);
+  }
   [menu addItem:NSMenuItem.separatorItem];
   [menu addItemWithTitle:menuText(p_("ContextMenu|", "&Ctrl"))
                   action:@selector(toggleMenuKey:) keyEquivalent:@""].tag = 0;
@@ -290,6 +357,41 @@ void addSessionMenuItems(NSMenu* menu, bool contextMenu)
   [menu addItem:NSMenuItem.separatorItem];
   [menu addItemWithTitle:menuText(p_("ContextMenu|", "Disconn&ect"))
                   action:@selector(disconnectSession:) keyEquivalent:@""];
+}
+
+void addZoomMenuItems(NSMenu* menu, bool contextMenu)
+{
+  // Command and Control is used for everything local, as it is otherwise
+  // very rare
+  auto add = [&](NSString* title, SEL action, NSString* key) {
+    NSMenuItem* item = [menu addItemWithTitle:title action:action
+                                keyEquivalent:contextMenu ? @"" : key];
+    item.keyEquivalentModifierMask = NSEventModifierFlagCommand |
+                                     NSEventModifierFlagControl;
+    return item;
+  };
+
+  for (int percent : MENU_ZOOMS) {
+    if (percent == 100)
+      add([toNSString(_("Actual Pixels")) stringByAppendingString:@" (100%)"],
+          @selector(setZoom:), @"0").tag = percent;
+    else
+      add([NSString stringWithFormat:@"%d%%", percent],
+          @selector(setZoom:), @"").tag = percent;
+  }
+  add([toNSString(_("Custom")) stringByAppendingString:@"..."],
+      @selector(setZoomCustom:), @"");
+  [menu addItem:NSMenuItem.separatorItem];
+  add(toNSString(_("Fit to Window")), @selector(setZoomFit:), @"9");
+  [menu addItem:NSMenuItem.separatorItem];
+  add(toNSString(_("Zoom In")), @selector(zoomIn:), @"=");
+  if (!contextMenu) {
+    // What you get when using shift for the plus sign
+    NSMenuItem* item = add(toNSString(_("Zoom In")), @selector(zoomIn:), @"+");
+    item.hidden = YES;
+    item.allowsKeyEquivalentWhenHidden = YES;
+  }
+  add(toNSString(_("Zoom Out")), @selector(zoomOut:), @"-");
 }
 
 SessionWindow::SessionWindow(int width, int height, CConn* cc_)
@@ -313,6 +415,10 @@ SessionWindow::SessionWindow(int width, int height, CConn* cc_)
   NSWindowStyleMask style;
 
   keyboard = new KeyboardMacOS(this);
+
+  // Needed as soon as the window is being put together
+  framebuffer = new Framebuffer(width, height);
+  cc->setFramebuffer(framebuffer);
 
   // Figure out where we'll end up, so we can use the right scale
 
@@ -344,9 +450,7 @@ SessionWindow::SessionWindow(int width, int height, CConn* cc_)
   if (screen == nil)
     screen = NSScreen.mainScreen;
 
-  scale = PixelScale(hiDPIMode == "2x" ? PixelScale::Double
-                                       : PixelScale::Native,
-                     screen.backingScaleFactor);
+  scale = PixelScale(zoom.percent() / 100, screen.backingScaleFactor);
 
   if (!haveSize) {
     w = scale.toWholePoints(width);
@@ -362,6 +466,12 @@ SessionWindow::SessionWindow(int width, int height, CConn* cc_)
                                  styleMask:style];
   if ((w > area.size.width) || (h > area.size.height))
     vlog.info(_("Reducing window size to fit on current monitor"));
+  if (zoom.isFit() && !haveSize) {
+    // Avoid any borders, as everything will be scaled
+    double ratio = MIN(MIN(area.size.width / w, area.size.height / h), 1.0);
+    w = MAX(floor(w * ratio), 1);
+    h = MAX(floor(h * ratio), 1);
+  }
   if (::maximize || (w > area.size.width))
     w = area.size.width;
   if (::maximize || (h > area.size.height))
@@ -413,8 +523,6 @@ SessionWindow::SessionWindow(int width, int height, CConn* cc_)
   scrollView.documentView = view;
   window.contentView = scrollView;
 
-  framebuffer = new Framebuffer(width, height);
-  cc->setFramebuffer(framebuffer);
   [view setScale:scale];
   [view setFramebuffer:framebuffer];
 
@@ -533,6 +641,11 @@ void SessionWindow::resizeFramebuffer(int width, int height)
   cc->setFramebuffer(framebuffer);
   [view setFramebuffer:framebuffer];
 
+  if (zoom.isFit()) {
+    updateScale();
+    return;
+  }
+
   // If we're letting the session match the window perfectly, then keep
   // things that way for the new size, otherwise just keep things like
   // they are.
@@ -591,20 +704,38 @@ void SessionWindow::handleOptions()
 
 void SessionWindow::updateScale()
 {
-  PixelScale newScale(hiDPIMode == "2x" ? PixelScale::Double
-                                        : PixelScale::Native,
-                      window.backingScaleFactor);
+  NSClipView* clip = scrollView.contentView;
+  double factor;
+  NSPoint center;
+  NSRect bounds;
   bool matched;
+
+  // Scroll bars would change the available size, and we'd never be done
+  scrollView.hasHorizontalScroller = !isFullScreen() && !zoom.isFit();
+  scrollView.hasVerticalScroller = !isFullScreen() && !zoom.isFit();
+
+  if (zoom.isFit())
+    factor = PixelScale::fit(scrollView.frame.size.width,
+                             scrollView.frame.size.height,
+                             window.backingScaleFactor,
+                             framebuffer->width(), framebuffer->height());
+  else
+    factor = zoom.percent() / 100;
+
+  PixelScale newScale(factor, window.backingScaleFactor);
 
   if (newScale == scale)
     return;
 
-  vlog.debug("Now using %g remote pixels per point",
-             newScale.pixelsPerPoint());
+  vlog.debug("Now using %g physical pixels per remote pixel", factor);
 
   matched = NSEqualSizes(scrollView.frame.size,
     NSMakeSize(scale.toWholePoints(framebuffer->width()),
                scale.toWholePoints(framebuffer->height())));
+
+  // Which part of the session are we looking at?
+  center = NSMakePoint(NSMidX(clip.bounds) / scale.toPoints(1),
+                       NSMidY(clip.bounds) / scale.toPoints(1));
 
   scale = newScale;
   [view setScale:scale];
@@ -612,10 +743,19 @@ void SessionWindow::updateScale()
 
   // Either the session has to adjust to the window, or the other way
   // around
-  if (::remoteResize && !viewOnly && cc->server.supportsSetDesktopSize)
-    remoteResize();
-  else if (matched && !changingFullScreen)
-    fitWindow();
+  if (!zoom.isFit()) {
+    if (::remoteResize && !viewOnly && cc->server.supportsSetDesktopSize)
+      remoteResize();
+    else if (matched && !changingFullScreen)
+      fitWindow();
+  }
+
+  bounds = clip.bounds;
+  bounds.origin.x = center.x * scale.toPoints(1) - NSWidth(bounds) / 2;
+  bounds.origin.y = center.y * scale.toPoints(1) - NSHeight(bounds) / 2;
+  bounds = [clip constrainBoundsRect:bounds];
+  [clip scrollToPoint:bounds.origin];
+  [scrollView reflectScrolledClipView:clip];
 }
 
 void SessionWindow::viewBackingChanged()
@@ -629,6 +769,8 @@ void SessionWindow::viewBackingChanged()
 
 void SessionWindow::windowResized()
 {
+  if (zoom.isFit())
+    updateScale();
   if (!changingFullScreen)
     remoteResize();
 }
@@ -663,6 +805,10 @@ void SessionWindow::remoteResize()
 
   // Don't pester the server with a resize until we have our final size
   if (changingFullScreen || firstUpdate)
+    return;
+
+  // The session is adjusted to the window in another way
+  if (zoom.isFit() && (sentDesktopSize || (strcmp(desktopSize, "") == 0)))
     return;
 
   // Rate limit to one pending resize at a time
@@ -907,8 +1053,9 @@ void SessionWindow::windowChangedFullScreen(bool success)
   fullScreen.setParam(active);
 
   // The edges scroll instead
-  scrollView.hasHorizontalScroller = !active;
-  scrollView.hasVerticalScroller = !active;
+  scrollView.hasHorizontalScroller = !active && !zoom.isFit();
+  scrollView.hasVerticalScroller = !active && !zoom.isFit();
+  updateScale();
 
   if (active) {
     std::string prefix = shortcutPrefix(false);
@@ -1002,6 +1149,81 @@ void SessionWindow::minimize()
 void SessionWindow::resizeToSession()
 {
   fitWindow();
+}
+
+void SessionWindow::setZoom(double percent)
+{
+  if (zoom.setPercent(percent))
+    zoomChanged();
+}
+
+void SessionWindow::setZoomFit()
+{
+  zoom.setParam("Fit");
+  zoomChanged();
+}
+
+void SessionWindow::zoomChanged()
+{
+  updateScale();
+  remember_zoom();
+}
+
+void SessionWindow::stepZoom(int direction)
+{
+  const int count = sizeof(ZOOM_STEPS) / sizeof(*ZOOM_STEPS);
+  double current = currentZoom();
+
+  // Always go to the next one, even if we're between two of them
+  if (direction > 0) {
+    for (int i = 0; i < count; i++) {
+      if (ZOOM_STEPS[i] > current + 0.01) {
+        setZoom(ZOOM_STEPS[i]);
+        return;
+      }
+    }
+  } else {
+    for (int i = count - 1; i >= 0; i--) {
+      if (ZOOM_STEPS[i] < current - 0.01) {
+        setZoom(ZOOM_STEPS[i]);
+        return;
+      }
+    }
+  }
+}
+
+void SessionWindow::askZoom()
+{
+  NSAlert* alert = [[NSAlert alloc] init];
+  NSTextField* field;
+  SessionWindowDelegate* owner = delegate;
+
+  alert.messageText = toNSString(_("Custom zoom"));
+  alert.informativeText = toNSString(core::format(
+    _("Physical pixels for each remote pixel, from %d to %d percent."),
+    ZoomParameter::MIN, ZoomParameter::MAX));
+  [alert addButtonWithTitle:toNSString(_("OK"))];
+  [alert addButtonWithTitle:toNSString(_("Cancel"))].keyEquivalent = @"\e";
+
+  field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 100, 24)];
+  field.stringValue = [NSString stringWithFormat:@"%g",
+                       round(currentZoom() * 100) / 100];
+  field.accessibilityLabel = alert.messageText;
+  alert.accessoryView = field;
+  alert.window.initialFirstResponder = field;
+
+  [alert beginSheetModalForWindow:window
+                completionHandler:^(NSModalResponse response) {
+    // We might be gone by now
+    if ((response != NSAlertFirstButtonReturn) || (owner.owner == nullptr))
+      return;
+    if (zoom.setParam([field.stringValue
+          stringByReplacingOccurrencesOfString:@","
+                                    withString:@"."].UTF8String))
+      owner.owner->zoomChanged();
+    else
+      NSBeep();
+  }];
 }
 
 void SessionWindow::toggleMenuKey(bool alt)
@@ -1128,10 +1350,11 @@ void SessionWindow::updateCursor()
 {
   static const uint8_t DOT[] = "wwwww" "wbbbw" "wbbbw" "wbbbw" "wwwww";
 
-  std::vector<uint8_t> dot;
+  std::vector<uint8_t> dot, premultiplied;
   const uint8_t* data;
   core::Point hotspot;
-  int width, height, factor, outWidth, outHeight, align;
+  int width, height, outWidth, outHeight, align;
+  double factor;
   bool blank;
   NSBitmapImageRep* rep;
   NSImage* image;
@@ -1154,8 +1377,8 @@ void SessionWindow::updateCursor()
     }
   }
 
-  // Our own dot should have a sensible size regardless of mode
-  factor = lround(scale.backingPerPixel());
+  // Follow the session, but don't let it get too small to see
+  factor = MAX(scale.backingPerPixel(), 1.0);
 
   if (blank && alwaysCursor) {
     if (cursorType == "system") {
@@ -1169,7 +1392,8 @@ void SessionWindow::updateCursor()
     data = dot.data();
     width = height = 5;
     hotspot = core::Point(2, 2);
-    factor = lround(scale.backingPerPoint());
+    // This should have a sensible size regardless of zoom
+    factor = round(scale.backingPerPoint());
   } else if (blank) {
     dot.assign(4, 0);
     data = dot.data();
@@ -1177,24 +1401,30 @@ void SessionWindow::updateCursor()
     hotspot = core::Point(0, 0);
   }
 
-  // Do any enlarging here so that it is sharp, and make sure it ends up
-  // as a whole number of points as AppKit might otherwise resample it
+  // Colours have to be weighted by how visible they are when mixed
+  premultiplied.assign(data, data + width * height * 4);
+  for (int i = 0; i < width * height; i++) {
+    uint8_t* p = &premultiplied[i * 4];
+    for (int c = 0; c < 3; c++)
+      p[c] = (p[c] * p[3] + 127) / 255;
+  }
+
+  // Do any scaling here so that it is sharp, and make sure it ends up as
+  // a whole number of points as AppKit might otherwise resample it
+  Scaler scaler(factor, width, height);
   align = lround(scale.backingPerPoint());
-  outWidth = (width * factor + align - 1) / align * align;
-  outHeight = (height * factor + align - 1) / align * align;
+  outWidth = (scaler.width() + align - 1) / align * align;
+  outHeight = (scaler.height() + align - 1) / align * align;
 
   rep = [[NSBitmapImageRep alloc]
     initWithBitmapDataPlanes:nullptr pixelsWide:outWidth pixelsHigh:outHeight
                bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
               colorSpaceName:NSDeviceRGBColorSpace
-                bitmapFormat:NSBitmapFormatAlphaNonpremultiplied
                  bytesPerRow:outWidth * 4 bitsPerPixel:32];
   memset(rep.bitmapData, 0, outWidth * outHeight * 4);
-  for (int y = 0; y < height * factor; y++) {
-    for (int x = 0; x < width * factor; x++)
-      memcpy(rep.bitmapData + (y * outWidth + x) * 4,
-             data + (y / factor * width + x / factor) * 4, 4);
-  }
+  scaler.scale(premultiplied.data(), width * 4,
+               rep.bitmapData, outWidth * 4,
+               core::Rect(0, 0, scaler.width(), scaler.height()), false);
 
   rep.size = NSMakeSize(outWidth / scale.backingPerPoint(),
                         outHeight / scale.backingPerPoint());
@@ -1519,7 +1749,11 @@ static bool isLocalShortcut(NSEvent* event)
   if (flags == NSEventModifierFlagCommand)
     return [@"qwnmh," containsString:key];
   if (flags == (NSEventModifierFlagCommand | NSEventModifierFlagControl))
-    return [key isEqualToString:@"f"];
+    return [@"f09=-" containsString:key];
+  // Plus often requires shift
+  if (flags == (NSEventModifierFlagCommand | NSEventModifierFlagControl |
+                NSEventModifierFlagShift))
+    return [key isEqualToString:@"+"];
 
   return false;
 }

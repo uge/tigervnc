@@ -27,6 +27,7 @@
 
 #include "Framebuffer.h"
 #include "RemoteView.h"
+#include "Scaler.h"
 
 static core::LogWriter vlog("RemoteView");
 
@@ -41,8 +42,18 @@ static const double WHEEL_STEP = 10.0;
   Framebuffer* _framebuffer;
   PixelScale _scale;
 
+  Scaler _scaler;
+
+  // Only what's visible is drawn, as everything can be huge once enlarged
+  CALayer* _content;
+  // In backing pixels, from the top left corner of the entire session
+  core::Rect _visible;
+
   IOSurfaceRef _surfaces[SURFACE_COUNT];
+  // What needs to be redrawn, in remote pixels...
   core::Region _stale[SURFACE_COUNT];
+  // ...unless it was for something else entirely
+  core::Rect _drawn[SURFACE_COUNT];
   int _current;
 
   NSCursor* _cursor;
@@ -61,10 +72,17 @@ static const double WHEEL_STEP = 10.0;
   self.wantsLayer = YES;
   self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawOnSetNeedsDisplay;
   self.layer.opaque = YES;
-  self.layer.contentsGravity = kCAGravityResize;
-  // Remote pixels should always be sharp
-  self.layer.magnificationFilter = kCAFilterNearest;
-  self.layer.minificationFilter = kCAFilterNearest;
+
+  // This should always match the display perfectly, so that nothing more
+  // is done to our pixels
+  _content = [CALayer layer];
+  _content.opaque = YES;
+  _content.contentsGravity = kCAGravityResize;
+  _content.magnificationFilter = kCAFilterNearest;
+  _content.minificationFilter = kCAFilterNearest;
+  _content.actions = @{ @"contents": NSNull.null, @"bounds": NSNull.null,
+                        @"position": NSNull.null };
+  [self.layer addSublayer:_content];
 
   [self addTrackingArea:
     [[NSTrackingArea alloc]
@@ -78,6 +96,7 @@ static const double WHEEL_STEP = 10.0;
 
 - (void)dealloc
 {
+  [NSNotificationCenter.defaultCenter removeObserver:self];
   [self releaseSurfaces];
 }
 
@@ -96,92 +115,90 @@ static const double WHEEL_STEP = 10.0;
   _current = -1;
 }
 
-- (void)createSurfaces
+- (IOSurfaceRef)createSurface
 {
-  int width, height;
+  IOSurfaceRef surface;
   size_t stride;
   CGColorSpaceRef space;
-  CFPropertyListRef spaceData;
 
-  width = _framebuffer->width();
-  height = _framebuffer->height();
-  stride = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, (size_t)width * 4);
+  stride = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow,
+                                  (size_t)_visible.width() * 4);
 
   NSDictionary* properties = @{
-    (id)kIOSurfaceWidth: @(width),
-    (id)kIOSurfaceHeight: @(height),
+    (id)kIOSurfaceWidth: @(_visible.width()),
+    (id)kIOSurfaceHeight: @(_visible.height()),
     (id)kIOSurfaceBytesPerElement: @4,
     (id)kIOSurfaceBytesPerRow: @(stride),
     (id)kIOSurfacePixelFormat: @((unsigned)kCVPixelFormatType_32BGRA),
   };
 
+  surface = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+  if (surface == nullptr) {
+    vlog.error("Failed to create a %dx%d surface",
+               _visible.width(), _visible.height());
+    return nullptr;
+  }
+
   // We don't know anything about the colours of the session, so avoid
   // any conversion by claiming it is the same as the display
   space = self.window.colorSpace.CGColorSpace;
-  spaceData = space ? CGColorSpaceCopyPropertyList(space) : nullptr;
-
-  for (int i = 0; i < SURFACE_COUNT; i++) {
-    _surfaces[i] = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
-    if (_surfaces[i] == nullptr) {
-      vlog.error("Failed to create a %dx%d surface", width, height);
-      [self releaseSurfaces];
-      break;
+  if (space != nullptr) {
+    CFPropertyListRef data = CGColorSpaceCopyPropertyList(space);
+    if (data != nullptr) {
+      IOSurfaceSetValue(surface, kIOSurfaceColorSpace, data);
+      CFRelease(data);
     }
-    if (spaceData != nullptr)
-      IOSurfaceSetValue(_surfaces[i], kIOSurfaceColorSpace, spaceData);
-    _stale[i].reset(_framebuffer->getRect());
   }
 
-  if (spaceData != nullptr)
-    CFRelease(spaceData);
+  return surface;
 }
 
-- (void)copyRect:(const core::Rect&)r toSurface:(IOSurfaceRef)surface
+// Figures out what part of the session can be seen
+- (void)updateVisible
 {
-  const uint8_t* src;
-  uint8_t* dst;
-  int srcStride;
-  size_t dstStride;
+  double backing = _scale.backingPerPoint();
+  NSRect rect = self.visibleRect;
+  core::Rect visible;
 
-  src = _framebuffer->getBuffer(r, &srcStride);
-  dstStride = IOSurfaceGetBytesPerRow(surface);
-  dst = (uint8_t*)IOSurfaceGetBaseAddress(surface) +
-        r.tl.y * dstStride + r.tl.x * 4;
+  visible.tl.x = floor(NSMinX(rect) * backing + 1e-3);
+  visible.tl.y = floor(NSMinY(rect) * backing + 1e-3);
+  visible.br.x = ceil(NSMaxX(rect) * backing - 1e-3);
+  visible.br.y = ceil(NSMaxY(rect) * backing - 1e-3);
+  visible = visible.intersect(core::Rect(0, 0, _scaler.width(),
+                                         _scaler.height()));
 
-  for (int y = r.tl.y; y < r.br.y; y++) {
-    const uint32_t* in = (const uint32_t*)src;
-    uint32_t* out = (uint32_t*)dst;
-    // The unused byte in the framebuffer can be anything, but here it is
-    // the alpha
-    for (int x = 0; x < r.width(); x++)
-      out[x] = in[x] | 0xff000000;
-    src += srcStride * 4;
-    dst += dstStride;
-  }
+  if ((visible.width() != _visible.width()) ||
+      (visible.height() != _visible.height()))
+    [self releaseSurfaces];
+  _visible = visible;
 }
 
 - (void)updateLayer
 {
   core::Region damage;
-  std::vector<core::Rect> rects;
+  IOSurfaceRef surface;
+  uint8_t* data;
+  size_t stride;
+  const uint8_t* source;
+  int sourceStride;
+  double backing;
   int next;
 
   if (_framebuffer == nullptr) {
-    self.layer.contents = nil;
+    _content.contents = nil;
     return;
   }
 
-  if (_surfaces[0] == nullptr) {
-    [self createSurfaces];
-    if (_surfaces[0] == nullptr)
-      return;
-  }
+  [self updateVisible];
+  if (_visible.is_empty())
+    return;
 
   _framebuffer->getDamage(&damage);
   for (core::Region& stale : _stale)
     stale.assign_union(damage);
 
-  if ((_current != -1) && _stale[_current].is_empty())
+  if ((_current != -1) && _stale[_current].is_empty() &&
+      (_drawn[_current] == _visible))
     return;
 
   // Avoid anything the window server is still using
@@ -190,22 +207,74 @@ static const double WHEEL_STEP = 10.0;
     int candidate = (_current + i) % SURFACE_COUNT;
     if (candidate == _current)
       continue;
-    if ((next == -1) || !IOSurfaceIsInUse(_surfaces[candidate])) {
+    if ((_surfaces[candidate] == nullptr) ||
+        !IOSurfaceIsInUse(_surfaces[candidate])) {
       next = candidate;
-      if (!IOSurfaceIsInUse(_surfaces[candidate]))
-        break;
+      break;
     }
+    if (next == -1)
+      next = candidate;
   }
 
-  IOSurfaceLock(_surfaces[next], 0, nullptr);
-  _stale[next].get_rects(&rects);
-  for (const core::Rect& r : rects)
-    [self copyRect:r toSurface:_surfaces[next]];
-  IOSurfaceUnlock(_surfaces[next], 0, nullptr);
-  _stale[next].clear();
+  if (_surfaces[next] == nullptr) {
+    _surfaces[next] = [self createSurface];
+    if (_surfaces[next] == nullptr)
+      return;
+    _drawn[next].clear();
+  }
 
-  self.layer.contents = (__bridge id)_surfaces[next];
+  surface = _surfaces[next];
+  source = _framebuffer->getBuffer(_framebuffer->getRect(), &sourceStride);
+
+  IOSurfaceLock(surface, 0, nullptr);
+  data = (uint8_t*)IOSurfaceGetBaseAddress(surface);
+  stride = IOSurfaceGetBytesPerRow(surface);
+  if (_drawn[next] != _visible) {
+    _scaler.scale(source, sourceStride * 4, data, stride, _visible);
+  } else {
+    std::vector<core::Rect> rects;
+    _stale[next].get_rects(&rects);
+    for (const core::Rect& r : rects) {
+      core::Rect out = _scaler.affected(r).intersect(_visible);
+      _scaler.scale(source, sourceStride * 4,
+                    data + (out.tl.y - _visible.tl.y) * stride +
+                    (out.tl.x - _visible.tl.x) * 4, stride, out);
+    }
+  }
+  IOSurfaceUnlock(surface, 0, nullptr);
+  _drawn[next] = _visible;
+  _stale[next].clear();
   _current = next;
+
+  backing = _scale.backingPerPoint();
+  _content.frame = [self convertRectToLayer:
+    NSMakeRect(_visible.tl.x / backing, _visible.tl.y / backing,
+               _visible.width() / backing, _visible.height() / backing)];
+  _content.contents = (__bridge id)surface;
+}
+
+- (void)viewDidMoveToSuperview
+{
+  NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+
+  [super viewDidMoveToSuperview];
+
+  // We need to know when other parts of the session becomes visible
+  [center removeObserver:self];
+  if (self.superview == nil)
+    return;
+  self.superview.postsBoundsChangedNotifications = YES;
+  self.superview.postsFrameChangedNotifications = YES;
+  for (NSNotificationName name in @[NSViewBoundsDidChangeNotification,
+                                    NSViewFrameDidChangeNotification])
+    [center addObserver:self selector:@selector(visibleChanged:)
+                   name:name object:self.superview];
+}
+
+- (void)visibleChanged:(NSNotification*)notification
+{
+  (void)notification;
+  self.needsDisplay = YES;
 }
 
 - (void)setFramebuffer:(Framebuffer*)framebuffer
@@ -226,8 +295,16 @@ static const double WHEEL_STEP = 10.0;
 {
   if (_framebuffer == nullptr)
     return;
-  [self setFrameSize:NSMakeSize(_scale.toPoints(_framebuffer->width()),
-                                _scale.toPoints(_framebuffer->height()))];
+
+  _scaler = Scaler(_scale.backingPerPixel(), _framebuffer->width(),
+                   _framebuffer->height());
+  // Everything has to be redrawn, even if it is the same size
+  for (core::Rect& drawn : _drawn)
+    drawn.clear();
+  self.needsDisplay = YES;
+
+  [self setFrameSize:NSMakeSize(_scale.sizeInPoints(_framebuffer->width()),
+                                _scale.sizeInPoints(_framebuffer->height()))];
   [self.window invalidateCursorRectsForView:self];
 }
 

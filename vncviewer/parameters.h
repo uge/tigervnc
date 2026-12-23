@@ -23,6 +23,9 @@
 #include <core/Configuration.h>
 
 #include "MonitorIndicesParameter.h"
+#ifdef __APPLE__
+#include "macos/ZoomParameter.h"
+#endif
 
 #ifdef _WIN32
 #include <list>
@@ -56,7 +59,8 @@ extern core::EnumParameter fullScreenMode;
 extern core::BoolParameter fullScreenAllMonitors; // deprecated
 extern MonitorIndicesParameter fullScreenSelectedMonitors;
 #ifdef __APPLE__
-extern core::EnumParameter hiDPIMode;
+extern ZoomParameter zoom;
+extern core::AliasParameter hiDPIMode; // deprecated
 #endif
 extern core::StringParameter desktopSize;
 extern core::StringParameter geometry;

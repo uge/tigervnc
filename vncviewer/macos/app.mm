@@ -199,6 +199,58 @@ void options_changed()
     connection->handleOptions();
 }
 
+void remember_zoom()
+{
+  // Everything else is only saved when connecting, so leave all other
+  // settings alone
+  NSString* const identifier = @"TigerVNC Configuration file Version 1.0";
+  NSMutableArray<NSString*>* lines = [NSMutableArray array];
+  const char* configDir;
+  NSString *path, *contents;
+  NSError* error;
+
+  configDir = core::getvncconfigdir();
+  if (configDir == nullptr)
+    return;
+  path = [toNSString(configDir)
+    stringByAppendingPathComponent:@"default.tigervnc"].
+      stringByResolvingSymlinksInPath;
+
+  error = nil;
+  if ([NSFileManager.defaultManager fileExistsAtPath:path]) {
+    contents = [NSString stringWithContentsOfFile:path
+                                         encoding:NSUTF8StringEncoding
+                                            error:&error];
+    // Never risk destroying something we don't understand
+    if (![contents hasPrefix:identifier]) {
+      vlog.error(_("Unable to save the default configuration:\n\n%s"),
+                 error ? error.localizedDescription.UTF8String
+                       : path.UTF8String);
+      return;
+    }
+  } else {
+    contents = [identifier stringByAppendingString:@"\n\n"];
+  }
+
+  for (NSString* line in [contents componentsSeparatedByString:@"\n"]) {
+    NSString* lower = line.lowercaseString;
+    if (![lower hasPrefix:@"zoom="] && ![lower hasPrefix:@"hidpimode="])
+      [lines addObject:line];
+  }
+  while ((lines.count > 0) && (lines.lastObject.length == 0))
+    [lines removeLastObject];
+  if (!zoom.isDefault())
+    [lines addObject:[@"Zoom=" stringByAppendingString:
+                       toNSString((const char*)zoom)]];
+  [lines addObject:@""];
+
+  if (![[lines componentsJoinedByString:@"\n"]
+        writeToFile:path atomically:YES encoding:NSUTF8StringEncoding
+              error:&error])
+    vlog.error(_("Unable to save the default configuration:\n\n%s"),
+               error.localizedDescription.UTF8String);
+}
+
 static void startConnection(network::Socket* sock)
 {
   exitConnection = false;
@@ -535,7 +587,7 @@ static void startNewConnection()
   }
 }
 
-@interface AppDelegate : NSObject <NSApplicationDelegate, NSMenuItemValidation>
+@interface AppDelegate : NSObject <NSApplicationDelegate>
 @end
 
 @implementation AppDelegate
@@ -578,20 +630,6 @@ static void startNewConnection()
 {
   (void)sender;
   startNewConnection();
-}
-
-- (void)setScaleMode:(NSMenuItem*)sender
-{
-  hiDPIMode.setParam(sender.tag == 1 ? "2x" : "Native");
-  options_changed();
-}
-
-- (BOOL)validateMenuItem:(NSMenuItem*)item
-{
-  if (item.action == @selector(setScaleMode:))
-    item.state = (item.tag == 1) == (hiDPIMode == "2x") ?
-                 NSControlStateValueOn : NSControlStateValueOff;
-  return YES;
 }
 
 @end
@@ -653,10 +691,7 @@ static void createMenus()
                   action:@selector(selectAll:) keyEquivalent:@"a"];
 
   menu = addMenu(bar, toNSString(_("View")));
-  [menu addItemWithTitle:toNSString(_("Sharp (One to One)"))
-                  action:@selector(setScaleMode:) keyEquivalent:@""].tag = 0;
-  [menu addItemWithTitle:toNSString(_("Enlarged (2x)"))
-                  action:@selector(setScaleMode:) keyEquivalent:@""].tag = 1;
+  addZoomMenuItems(menu, false);
 
   menu = addMenu(bar, toNSString(_("Session")));
   addSessionMenuItems(menu, false);

@@ -44,6 +44,7 @@ class SessionWindow;
 
 // Adds the menu entries that are for the current session
 void addSessionMenuItems(NSMenu* menu, bool contextMenu);
+void addZoomMenuItems(NSMenu* menu, bool contextMenu);
 
 // The window for an established session
 
@@ -85,6 +86,12 @@ public:
   void setFullScreen(bool enable);
   void minimize();
   void resizeToSession();
+  void setZoom(double percent);
+  void setZoomFit();
+  void stepZoom(int direction);
+  void askZoom();
+  void zoomChanged();
+  double currentZoom() { return scale.backingPerPixel() * 100; }
   void toggleMenuKey(bool alt);
   bool isMenuKeyDown(bool alt) { return alt ? menuAltKey : menuCtrlKey; }
   void sendCtrlAltDel();

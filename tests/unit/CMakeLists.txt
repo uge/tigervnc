@@ -36,9 +36,15 @@ add_executable(pixelformat pixelformat.cxx)
 target_link_libraries(pixelformat rfb GTest::gtest_main)
 gtest_discover_tests(pixelformat)
 
-add_executable(pixelscale pixelscale.cxx)
-target_link_libraries(pixelscale core GTest::gtest_main)
-gtest_discover_tests(pixelscale)
+if(APPLE)
+  add_executable(pixelscale pixelscale.cxx ../../vncviewer/macos/Scaler.cxx)
+  target_link_libraries(pixelscale core GTest::gtest_main)
+  gtest_discover_tests(pixelscale)
+
+  add_executable(scaler scaler.cxx ../../vncviewer/macos/Scaler.cxx)
+  target_link_libraries(scaler core GTest::gtest_main)
+  gtest_discover_tests(scaler)
+endif()
 
 add_executable(shortcuthandler shortcuthandler.cxx ../../vncviewer/ShortcutHandler.cxx)
 target_link_libraries(shortcuthandler core ${Intl_LIBRARIES} GTest::gtest_main)

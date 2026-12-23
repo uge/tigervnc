@@ -22,4 +22,7 @@
 // Must be called when any setting has changed
 void options_changed();
 
+// Makes the current zoom the default for future sessions
+void remember_zoom();
+
 #endif
