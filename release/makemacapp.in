@@ -23,7 +23,8 @@ usage()
 
 UNIVERSAL=0
 
-PACKAGE_NAME=TigerVNC
+PACKAGE_NAME=TigerVNC-Native
+APP_NAME="TigerVNC Native"
 VERSION=@VERSION@
 BUILD=@BUILD@
 SRCDIR=@CMAKE_SOURCE_DIR@
@@ -35,11 +36,12 @@ fi
 
 umask 022
 TMPDIR=`mktemp -d /tmp/$PACKAGE_NAME-build.XXXXXX`
-APPROOT="$TMPDIR/dmg/TigerVNC.app"
+APPROOT="$TMPDIR/dmg/$APP_NAME.app"
 mkdir -p "$APPROOT/Contents/MacOS"
 mkdir -p "$APPROOT/Contents/Resources"
+mkdir -p "$APPROOT/Contents/Frameworks"
 
-install -m 755 $BINDIR/vncviewer/vncviewer "$APPROOT/Contents/MacOS/"
+install -m 755 $BINDIR/vncviewer/macos/vncviewer "$APPROOT/Contents/MacOS/"
 install -m 644 $SRCDIR/media/icons/tigervnc.icns "$APPROOT/Contents/Resources/"
 install -m 644 $BINDIR/release/Info.plist "$APPROOT/Contents/"
 
@@ -49,10 +51,50 @@ for lang in `cat "$SRCDIR/po/LINGUAS"`; do
 		"$APPROOT/Contents/Resources/locale/$lang/LC_MESSAGES/tigervnc.mo"
 done
 
+# Include everything that isn't part of the system, so that the
+# application works on its own
+dependencies()
+{
+	otool -L "$1" | tail -n +2 | awk '{print $1}' | \
+		grep -v -e '^/usr/lib/' -e '^/System/' -e '^@' || true
+}
+
+bundle()
+{
+	dependencies "$1" | while read lib; do
+		name=`basename "$lib"`
+		if [ ! -f "$APPROOT/Contents/Frameworks/$name" ]; then
+			install -m 755 "$lib" "$APPROOT/Contents/Frameworks/$name"
+			install_name_tool -id "@rpath/$name" \
+				"$APPROOT/Contents/Frameworks/$name" 2>/dev/null
+			bundle "$APPROOT/Contents/Frameworks/$name"
+		fi
+		install_name_tool -change "$lib" "@rpath/$name" "$1" 2>/dev/null
+	done
+}
+
+APPBIN="$APPROOT/Contents/MacOS/vncviewer"
+bundle "$APPBIN"
+install_name_tool -add_rpath @executable_path/../Frameworks "$APPBIN" 2>/dev/null
+
+# The libraries might need something newer than we do
+MINOS=`for f in "$APPBIN" "$APPROOT/Contents/Frameworks/"*; do
+	otool -l "$f" | awk '$1 == "minos" {print $2}'
+done | sort -t. -k1,1n -k2,2n | tail -n 1`
+plutil -replace LSMinimumSystemVersion -string "$MINOS" \
+	"$APPROOT/Contents/Info.plist"
+
+# Changing things invalidates any signature, and nothing runs without one
+for f in "$APPROOT/Contents/Frameworks/"*; do
+	codesign --force --sign - "$f"
+done
+codesign --force --sign - "$APPROOT"
+codesign --verify --deep --strict "$APPROOT"
+
 install -m 644 $SRCDIR/LICENCE.TXT $TMPDIR/dmg/
 install -m 644 $SRCDIR/README.rst $TMPDIR/dmg/
 
-hdiutil create -fs HFS+ -volname $PACKAGE_NAME-$VERSION \
+hdiutil create -fs HFS+ -volname "$APP_NAME $VERSION" \
 	-srcfolder "$TMPDIR/dmg" \
 	$TMPDIR/$PACKAGE_NAME-$VERSION.dmg 
 cp $TMPDIR/$PACKAGE_NAME-$VERSION.dmg . 

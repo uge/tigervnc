@@ -380,7 +380,17 @@ Path to certificate revocation list to use in conjunction with
 \fB-X509CA\fP. Must also be in PEM format. Default is
 \fI$XDG_CONFIG_HOME/tigervnc/x509_crl.pem\fP, or
 \fI~/.config/tigervnc/x509_crl.pem\fP.
-
+.
+.TP
+.B \-Zoom \fIpercentage\fP
+How large to show the session, as the number of physical pixels of the
+display used for each remote pixel. \fB100\fP is the sharpest and the default,
+and any value from \fB50\fP to \fB400\fP can be used. \fBFit\fP makes the
+entire session as large as possible in the window, without resizing the
+remote session. This is only available on macOS. The older parameter
+\fBHiDPIMode\fP is an alias for this, where \fBNative\fP is 100 and \fB2x\fP
+is 200.
+.
 .SH FILES
 .TP
 \fI$XDG_CONFIG_HOME/tigervnc/default.tigervnc\fP
