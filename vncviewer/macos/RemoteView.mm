@@ -43,7 +43,7 @@ static const int IDLE_REFRESHES = 3;
 static const double TRIM_DELAY = 2.0;
 
 // If nothing has been requested
-static const bool METAL_IS_DEFAULT = false;
+static const bool METAL_IS_DEFAULT = true;
 
 @interface RemoteView ()
 - (void)displayRefreshed;
