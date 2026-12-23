@@ -55,6 +55,9 @@ extern core::BoolParameter fullScreen;
 extern core::EnumParameter fullScreenMode;
 extern core::BoolParameter fullScreenAllMonitors; // deprecated
 extern MonitorIndicesParameter fullScreenSelectedMonitors;
+#ifdef __APPLE__
+extern core::EnumParameter hiDPIMode;
+#endif
 extern core::StringParameter desktopSize;
 extern core::StringParameter geometry;
 extern core::BoolParameter remoteResize;

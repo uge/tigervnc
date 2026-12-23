@@ -261,7 +261,7 @@ if(BUILD_JAVA)
 endif()
 
 trioption(BUILD_VIEWER "Build TigerVNC viewer")
-if(BUILD_VIEWER)
+if(BUILD_VIEWER AND NOT APPLE)
   # Check for FLTK
   set(FLTK_SKIP_FLUID TRUE)
   set(FLTK_SKIP_OPENGL TRUE)

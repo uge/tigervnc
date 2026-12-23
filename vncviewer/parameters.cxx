@@ -40,7 +40,9 @@
 #include <rfb/CConnection.h>
 #include <rfb/SecurityClient.h>
 
+#ifdef _WIN32
 #include <FL/fl_utf8.h>
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -162,6 +164,15 @@ MonitorIndicesParameter
                              "Use the given list of monitors in full "
                              "screen when -FullScreenMode=Selected.",
                              {1});
+#ifdef __APPLE__
+core::EnumParameter
+  hiDPIMode("HiDPIMode",
+            "How to show the session on a HiDPI (Retina) display. Native "
+            "uses one physical pixel for each remote pixel, and 2x "
+            "enlarges each remote pixel to the normal size of things on "
+            "the display. Should be either Native or 2x",
+            {"Native", "2x"}, "Native");
+#endif
 core::StringParameter
   desktopSize("DesktopSize",
               "Reconfigure desktop size on the server on connect (if "
@@ -271,6 +282,9 @@ static core::VoidParameter* parameterArray[] = {
   &fullScreen,
   &fullScreenMode,
   &fullScreenSelectedMonitors,
+#ifdef __APPLE__
+  &hiDPIMode,
+#endif
   /* Input */
   &viewOnly,
   &emulateMiddleButton,

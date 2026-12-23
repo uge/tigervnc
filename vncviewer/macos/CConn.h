@@ -1,0 +1,139 @@
+/* Copyright (C) 2002-2005 RealVNC Ltd.  All Rights Reserved.
+ * Copyright 2009-2014 Pierre Ossman for Cendio AB
+ * 
+ * This is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ * 
+ * This software is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ * 
+ * You should have received a copy of the GNU General Public License
+ * along with this software; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307,
+ * USA.
+ */
+
+#ifndef __CCONN_H__
+#define __CCONN_H__
+
+#include <CoreFoundation/CoreFoundation.h>
+
+#include <memory>
+#include <string>
+
+#include <rfb/CConnection.h>
+
+namespace network { class Socket; }
+
+class SessionWindow;
+
+class CConn : public rfb::CConnection
+{
+public:
+  CConn();
+  ~CConn();
+
+  // Returns right away. Any problems are reported via abort_connection().
+  void connect(const char* vncServerName, network::Socket* sock=nullptr);
+
+  // It is not safe to delete the connection whilst it is processing
+  // something, e.g. if it is waiting for the user to enter a password
+  bool isProcessing() { return processing; }
+
+  // Something has changed in the settings
+  void handleOptions();
+
+  // Make sure everything written gets sent eventually
+  void checkWrite();
+
+  std::string connectionInfo();
+
+  unsigned getUpdateCount();
+  unsigned getPixelCount();
+  unsigned getPosition();
+
+protected:
+
+  void socketConnected(network::Socket* socket);
+
+  // Callback when socket is ready (or broken)
+  static void socketEvent(CFFileDescriptorRef fdref,
+                          CFOptionFlags callBackTypes, void *data);
+  static void continueEvent(CFRunLoopTimerRef timer, void *data);
+  void processSocket();
+
+  // CConnection callback methods
+
+  bool showMsgBox(rfb::MsgBoxFlags flags, const char *title,
+                  const char *text) override;
+  void getUserPasswd(bool secure, std::string *user,
+                     std::string *password) override;
+
+  void initDone() override;
+
+  void setExtendedDesktopSize(unsigned reason, unsigned result,
+                              int w, int h,
+                              const rfb::ScreenSet& layout) override;
+
+  void setName(const char* name) override;
+
+  void bell() override;
+
+  void framebufferUpdateStart() override;
+  void framebufferUpdateEnd() override;
+  bool dataRect(const core::Rect& r, int encoding) override;
+
+  void setCursor(int width, int height, const core::Point& hotspot,
+                 const uint8_t* data) override;
+  void setCursorPos(const core::Point& pos) override;
+
+  void setLEDState(unsigned int state) override;
+
+  void handleClipboardRequest() override;
+  void handleClipboardAnnounce(bool available) override;
+  void handleClipboardData(const char* data) override;
+
+private:
+
+  void resizeFramebuffer() override;
+
+  void updateEncoding();
+  void updateCompressLevel();
+  void updateQualityLevel();
+  void updatePixelFormat();
+
+  static void handleUpdateTimeout(CFRunLoopTimerRef timer, void *data);
+
+private:
+  std::string serverHost;
+  int serverPort;
+  network::Socket* sock;
+
+  SessionWindow *desktop;
+
+  unsigned updateCount;
+  unsigned pixelCount;
+
+  rfb::PixelFormat fullColourPF;
+
+  int lastServerEncoding;
+
+  struct timeval updateStartTime;
+  size_t updateStartPos;
+  unsigned long long bpsEstimate;
+
+  bool processing;
+
+  CFFileDescriptorRef fdref;
+  CFRunLoopTimerRef continueTimer;
+  CFRunLoopTimerRef updateTimer;
+
+  // Used to detect if we are gone when a connection attempt is done
+  std::shared_ptr<bool> alive;
+};
+
+#endif
