@@ -44,6 +44,10 @@ if(APPLE)
   add_executable(scaler scaler.cxx ../../vncviewer/macos/Scaler.cxx)
   target_link_libraries(scaler core GTest::gtest_main)
   gtest_discover_tests(scaler)
+
+  add_executable(serverkey serverkey.cxx ../../vncviewer/macos/ServerKey.cxx)
+  target_link_libraries(serverkey core network GTest::gtest_main)
+  gtest_discover_tests(serverkey)
 endif()
 
 add_executable(shortcuthandler shortcuthandler.cxx ../../vncviewer/ShortcutHandler.cxx)
