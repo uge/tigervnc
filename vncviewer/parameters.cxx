@@ -175,6 +175,11 @@ ZoomParameter
 core::AliasParameter
   hiDPIMode("HiDPIMode",
             "Alias for Zoom, where Native is 100 and 2x is 200", &zoom);
+core::BoolParameter
+  useKeychain("UseKeychain",
+              "Offer to remember passwords in the macOS Keychain, and use "
+              "those that have been saved",
+              true);
 core::EnumParameter
   renderer("Renderer",
            "What to use for drawing, for troubleshooting. Should be either "
@@ -274,6 +279,9 @@ static core::VoidParameter* parameterArray[] = {
   &rfb::CSecurityTLS::X509CRL,
 #endif // HAVE_GNUTLS
   &rfb::SecurityClient::secTypes,
+#ifdef __APPLE__
+  &useKeychain,
+#endif
   /* Misc. */
   &reconnectOnError,
   &shared,

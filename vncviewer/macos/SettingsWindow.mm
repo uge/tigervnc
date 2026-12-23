@@ -24,6 +24,7 @@
 
 #include <list>
 #include <set>
+#include <vector>
 
 #import <Cocoa/Cocoa.h>
 
@@ -41,6 +42,8 @@
 #include "../i18n.h"
 #include "../parameters.h"
 
+#include "Keychain.h"
+#include "Prompts.h"
 #include "SettingsWindow.h"
 #include "app.h"
 #include "util.h"
@@ -101,6 +104,10 @@ static SettingsWindowController* controller;
 
   // Miscellaneous
   NSButton *_shared, *_reconnect;
+
+  // Saved passwords
+  NSButton *_useKeychain, *_forget, *_forgetAll;
+  NSPopUpButton* _savedServers;
 }
 
 /////////////////////////////// Layout /////////////////////////////////
@@ -387,7 +394,70 @@ static NSTextField* pathField()
   _shared = [self check:_("Shared (don't disconnect other viewers)")];
   _reconnect = [self check:_("Ask to reconnect on connection errors")];
 
-  [self addTab:_("Miscellaneous") views:@[_shared, _reconnect]];
+  _useKeychain =
+    [self check:_("Offer to remember passwords in the Keychain")];
+  _savedServers = [self popup:@[]];
+  _forget = [NSButton buttonWithTitle:toNSString(_("Forget Password"))
+                               target:self action:@selector(forget:)];
+  _forgetAll = [NSButton
+    buttonWithTitle:[toNSString(_("Remove All")) stringByAppendingString:@"..."]
+             target:self action:@selector(forgetAll:)];
+
+  [self addTab:_("Miscellaneous") views:@[
+    _shared, _reconnect,
+    header(_("Saved passwords")), _useKeychain,
+    labelled(_("Server:"), _savedServers),
+    [NSStackView stackViewWithViews:@[_forget, _forgetAll]]]];
+}
+
+- (void)loadSavedServers
+{
+  std::vector<std::string> servers = Keychain::servers();
+
+  [_savedServers removeAllItems];
+  for (const std::string& server : servers)
+    [_savedServers addItemWithTitle:toNSString(server)];
+  if (servers.empty())
+    [_savedServers addItemWithTitle:toNSString(_("None"))];
+
+  _savedServers.enabled = _forget.enabled = _forgetAll.enabled =
+    !servers.empty();
+}
+
+// These don't wait for OK, as people expect them to be done right away
+- (void)forget:(id)sender
+{
+  (void)sender;
+  if (!Keychain::remove(_savedServers.titleOfSelectedItem.UTF8String))
+    showError(_("The password could not be removed from the Keychain."));
+  [self loadSavedServers];
+}
+
+- (void)forgetAll:(id)sender
+{
+  NSAlert* alert = [[NSAlert alloc] init];
+  bool failed = false;
+
+  (void)sender;
+
+  alert.alertStyle = NSAlertStyleWarning;
+  alert.messageText = toNSString(_("Remove all saved passwords?"));
+  alert.informativeText =
+    toNSString(_("This removes every password that TigerVNC has saved in "
+                 "the Keychain. It cannot be undone."));
+  [alert addButtonWithTitle:toNSString(_("Remove"))].
+    hasDestructiveAction = YES;
+  [alert addButtonWithTitle:toNSString(_("Cancel"))].keyEquivalent = @"\e";
+  if ([alert runModal] != NSAlertFirstButtonReturn)
+    return;
+
+  for (const std::string& server : Keychain::servers()) {
+    if (!Keychain::remove(server))
+      failed = true;
+  }
+  if (failed)
+    showError(_("The password could not be removed from the Keychain."));
+  [self loadSavedServers];
 }
 
 /////////////////////////////// State //////////////////////////////////
@@ -615,6 +685,8 @@ static void setOn(NSButton* button, bool on)
   /* Misc. */
   setOn(_shared, shared);
   setOn(_reconnect, reconnectOnError);
+  setOn(_useKeychain, useKeychain);
+  [self loadSavedServers];
 
   [self updateState:nil];
 }
@@ -742,6 +814,7 @@ static void setOn(NSButton* button, bool on)
   /* Misc. */
   shared.setParam(isOn(_shared));
   reconnectOnError.setParam(isOn(_reconnect));
+  useKeychain.setParam(isOn(_useKeychain));
 
   options_changed();
 }

@@ -76,8 +76,7 @@ void UserPrompts::resetPassword()
   savedPassword.clear();
 }
 
-void UserPrompts::getUserPasswd(bool secure, std::string* user,
-                                std::string* password)
+bool UserPrompts::getStoredPasswd(std::string* user, std::string* password)
 {
   const char* passwordFileName(passwordFile);
   const char* envUsername = getenv("VNC_USERNAME");
@@ -88,23 +87,23 @@ void UserPrompts::getUserPasswd(bool secure, std::string* user,
   if (user && envUsername && envPassword) {
     *user = envUsername;
     *password = envPassword;
-    return;
+    return true;
   }
 
   if (!user && envPassword) {
     *password = envPassword;
-    return;
+    return true;
   }
 
   if (user && !savedUsername.empty() && !savedPassword.empty()) {
     *user = savedUsername;
     *password = savedPassword;
-    return;
+    return true;
   }
 
   if (!user && !savedPassword.empty()) {
     *password = savedPassword;
-    return;
+    return true;
   }
 
   if (!user && passwordFileName[0]) {
@@ -119,18 +118,25 @@ void UserPrompts::getUserPasswd(bool secure, std::string* user,
     fclose(fp);
 
     *password = rfb::deobfuscate(obfPwd.data(), obfPwd.size());
-    return;
+    return true;
   }
 
+  return false;
+}
+
+void UserPrompts::askUserPasswd(bool secure, const char* note,
+                                std::string* user, std::string* password,
+                                bool* remember)
+{
   NSAlert* alert;
   NSStackView* stack;
   NSTextField *banner, *username;
   NSSecureTextField* passwd;
-  NSButton* keep;
+  NSButton *keep, *save;
 
   alert = [[NSAlert alloc] init];
   alert.messageText = toNSString(_("VNC authentication"));
-  alert.informativeText = @"";
+  alert.informativeText = toNSString(note);
   [alert addButtonWithTitle:toNSString(_("OK"))];
   [alert addButtonWithTitle:toNSString(_("Cancel"))].keyEquivalent = @"\e";
 
@@ -176,6 +182,14 @@ void UserPrompts::getUserPasswd(bool secure, std::string* user,
     [stack addArrangedSubview:keep];
   }
 
+  save = nil;
+  if (remember) {
+    save = [NSButton
+      checkboxWithTitle:toNSString(_("Remember in Keychain"))
+                 target:nil action:nil];
+    [stack addArrangedSubview:save];
+  }
+
   stack.frame = NSMakeRect(0, 0, 230, stack.fittingSize.height);
   alert.accessoryView = stack;
   [alert layout];
@@ -187,6 +201,9 @@ void UserPrompts::getUserPasswd(bool secure, std::string* user,
   if (user)
     *user = username.stringValue.UTF8String;
   *password = passwd.stringValue.UTF8String;
+  passwd.stringValue = @"";
+  if (remember)
+    *remember = save.state == NSControlStateValueOn;
 
   if (keep.state == NSControlStateValueOn) {
     if (user)

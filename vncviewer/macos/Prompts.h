@@ -30,9 +30,16 @@ bool askReconnect(const char* text);
 
 class UserPrompts {
 public:
-  // Throws auth_cancelled if the user doesn't want to
-  static void getUserPasswd(bool secure, std::string* user,
-                            std::string* password);
+  // Anything given to us in some other way than asking the user
+  static bool getStoredPasswd(std::string* user, std::string* password);
+
+  // Throws auth_cancelled if the user doesn't want to. The note is
+  // something extra the user should know. Remember should be null if that
+  // isn't possible, and is otherwise set if the user wants it.
+  static void askUserPasswd(bool secure, const char* note,
+                            std::string* user, std::string* password,
+                            bool* remember);
+
   static bool showMsgBox(rfb::MsgBoxFlags flags, const char* title,
                          const char* text);
 

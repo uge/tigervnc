@@ -27,6 +27,8 @@
 
 #include <rfb/CConnection.h>
 
+#include "Keychain.h"
+
 namespace network { class Socket; }
 
 class SessionWindow;
@@ -109,6 +111,12 @@ private:
   static void handleUpdateTimeout(CFRunLoopTimerRef timer, void *data);
 
 private:
+  // Empty if nothing can be saved for this server
+  std::string savedServer;
+  // To be saved once the server has accepted it
+  std::unique_ptr<SavedLogin> pendingLogin;
+  bool usedSavedLogin;
+
   std::string serverHost;
   int serverPort;
   network::Socket* sock;

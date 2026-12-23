@@ -52,7 +52,9 @@
 
 #include "CConn.h"
 #include "Prompts.h"
+#include "ServerKey.h"
 #include "SessionWindow.h"
+#include "app.h"
 
 static core::LogWriter vlog("CConn");
 
@@ -72,8 +74,11 @@ static const unsigned bpsEstimateWindow = 1000;
 // How long to process messages before letting AppKit do something (in ms)
 static const unsigned processSlice = 10;
 
+// A server that didn't accept what we had saved, so that we ask next time
+static std::string rejectedServer;
+
 CConn::CConn()
-  : serverPort(0), sock(nullptr), desktop(nullptr),
+  : usedSavedLogin(false), serverPort(0), sock(nullptr), desktop(nullptr),
     updateCount(0), pixelCount(0),
     lastServerEncoding((unsigned int)-1), bpsEstimate(20000000),
     processing(false), fdref(nullptr), alive(new bool(true))
@@ -161,6 +166,11 @@ void CConn::connect(const char* vncServerName, network::Socket* socket)
 {
   std::string name(vncServerName);
   std::shared_ptr<bool> alive_(alive);
+
+  // We cannot be sure who we're talking to if they connected to us, and
+  // tunnels just look like a random port on this machine
+  if ((socket == nullptr) && (strlen(via) == 0))
+    savedServer = serverKey(vncServerName);
 
   if (socket != nullptr) {
     socketConnected(socket);
@@ -367,7 +377,12 @@ void CConn::processSocket()
   } catch (rfb::auth_error& e) {
     UserPrompts::resetPassword();
     vlog.error(_("Authentication failed: %s"), e.what());
-    abort_connection(_("Failed to authenticate with the server. Reason "
+    if (usedSavedLogin) {
+      // The server will not let us try again on this connection
+      rejectedServer = savedServer;
+      reconnect();
+    } else
+      abort_connection(_("Failed to authenticate with the server. Reason "
                        "given by the server:\n\n%s"), e.what());
   } catch (std::exception& e) {
     vlog.error("%s", e.what());
@@ -402,7 +417,59 @@ bool CConn::showMsgBox(rfb::MsgBoxFlags flags, const char *title,
 void CConn::getUserPasswd(bool secure, std::string *user,
                           std::string *password)
 {
-  UserPrompts::getUserPasswd(secure, user, password);
+  SavedLogin login;
+  std::string note;
+  bool canSave, remember;
+
+  // The server might ask more than once
+  pendingLogin.reset();
+  usedSavedLogin = false;
+
+  if (UserPrompts::getStoredPasswd(user, password))
+    return;
+
+  canSave = useKeychain && !savedServer.empty();
+
+  if (canSave && (rejectedServer == savedServer)) {
+    note = _("The password saved in the Keychain was not accepted by "
+             "the server.");
+  } else if (canSave && Keychain::find(savedServer, &login)) {
+    switch (checkSavedLogin(login.hasUser, login.secure,
+                            user != nullptr, secure)) {
+    case UseSavedLogin:
+      if (Keychain::read(savedServer, &login)) {
+        vlog.info("Using the password saved in the Keychain");
+        if (user)
+          *user = login.user;
+        *password = login.password;
+        usedSavedLogin = true;
+        return;
+      }
+      note = _("The saved password could not be read from the Keychain.");
+      break;
+    case LessSecure:
+      note = _("The saved password was not used, as it was saved for a "
+               "secure connection and this one is not secure.");
+      break;
+    case DifferentLogin:
+      note = _("The saved password was not used, as the server now asks "
+               "for a different kind of login.");
+      break;
+    }
+  }
+
+  remember = false;
+  UserPrompts::askUserPasswd(secure, note.c_str(), user, password,
+                             canSave ? &remember : nullptr);
+
+  if (remember && !password->empty()) {
+    pendingLogin.reset(new SavedLogin());
+    pendingLogin->hasUser = user != nullptr;
+    if (user)
+      pendingLogin->user = *user;
+    pendingLogin->password = *password;
+    pendingLogin->secure = secure;
+  }
 }
 
 // initDone() is called when the serverInit message has been received.  At
@@ -410,6 +477,13 @@ void CConn::getUserPasswd(bool secure, std::string *user,
 // server the pixel format and encodings to use and request the first update.
 void CConn::initDone()
 {
+  // The server has accepted us if we get this far
+  rejectedServer.clear();
+  if (pendingLogin) {
+    Keychain::save(savedServer, *pendingLogin);
+    pendingLogin.reset();
+  }
+
   // If using AutoSelect with old servers, start in FullColor
   // mode. See comment in autoSelectFormatAndEncoding. 
   if (server.beforeVersion(3, 8) && autoSelect)

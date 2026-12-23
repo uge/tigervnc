@@ -361,6 +361,13 @@ host, the port number on the remote host, and the gateway machine
 respectively.
 .
 .TP
+.B \-UseKeychain
+Offer to remember passwords in the macOS Keychain, and use those that have
+been saved. Nothing is saved unless asked for when entering a password, and
+never for servers reached using \fB-via\fP, \fB-listen\fP or a Unix
+socket. This is only available on macOS. Default is on.
+.
+.TP
 .B \-ViewOnly
 Specifies that no keyboard or mouse events should be sent to the server.
 Useful if you want to view a desktop without interfering; often needs to be

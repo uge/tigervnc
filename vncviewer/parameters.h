@@ -62,6 +62,7 @@ extern MonitorIndicesParameter fullScreenSelectedMonitors;
 extern ZoomParameter zoom;
 extern core::AliasParameter hiDPIMode; // deprecated
 extern core::EnumParameter renderer;
+extern core::BoolParameter useKeychain;
 #endif
 extern core::StringParameter desktopSize;
 extern core::StringParameter geometry;

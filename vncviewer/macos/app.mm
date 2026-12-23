@@ -61,6 +61,7 @@ static char defaultServerName[VNCSERVERNAMELEN] = { '\0' };
 // new connections are started as new processes.
 static CConn* connection = nullptr;
 static bool exitConnection = false;
+static bool restartConnection = false;
 static bool listened = false;
 static std::string exitError;
 static bool fatalError = false;
@@ -100,6 +101,12 @@ static void endConnection()
 
   error = exitError;
   exitError.clear();
+
+  if (restartConnection && error.empty()) {
+    restartConnection = false;
+    startConnection(nullptr);
+    return;
+  }
 
   if (!error.empty()) {
     if (!fatalError && reconnectOnError && !listened) {
@@ -177,6 +184,12 @@ void abort_connection_with_unexpected_error(const std::exception &e) {
 
 void disconnect()
 {
+  scheduleEnd();
+}
+
+void reconnect()
+{
+  restartConnection = true;
   scheduleEnd();
 }
 

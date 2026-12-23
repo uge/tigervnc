@@ -25,4 +25,7 @@ void options_changed();
 // Makes the current zoom the default for future sessions
 void remember_zoom();
 
+// Tries again right away, without asking the user
+void reconnect();
+
 #endif
