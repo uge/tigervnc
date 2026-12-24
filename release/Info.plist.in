@@ -13,7 +13,7 @@
 	<key>CFBundleGetInfoString</key>
 	<string>@VERSION@, Copyright (C) 1999-2026 TigerVNC team and many others (see README.rst)</string>
 	<key>CFBundleIconFile</key>
-	<string>tigervnc.icns</string>
+	<string>tigervnc_native.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.tigervnc.vncviewer.native</string>
 	<key>CFBundleInfoDictionaryVersion</key>

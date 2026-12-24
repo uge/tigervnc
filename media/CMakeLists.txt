@@ -55,3 +55,17 @@ if(CONVERT_EXECUTABLE)
       COMMENT "Generating icons/tigervnc.icns")
   endif()
 endif()
+
+# The native macOS viewer has its own icon. The result is included, so
+# this is only needed when changing it.
+if(APPLE)
+  set(NATIVE_ICON ${CMAKE_CURRENT_SOURCE_DIR}/icons/tigervnc_native)
+  add_custom_target(native_icon
+    COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/make_icon_svg.py
+      ${CMAKE_CURRENT_SOURCE_DIR}/icons/tigervnc.svg ${NATIVE_ICON}.svg
+    COMMAND ${CMAKE_C_COMPILER} -fobjc-arc -framework Cocoa
+      -o render_icon ${CMAKE_CURRENT_SOURCE_DIR}/render_icon.m
+    COMMAND ./render_icon ${NATIVE_ICON}.svg tigervnc_native.iconset
+    COMMAND iconutil -c icns -o ${NATIVE_ICON}.icns tigervnc_native.iconset
+    COMMENT "Generating icons/tigervnc_native.icns")
+endif()
