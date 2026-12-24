@@ -43,7 +43,7 @@ configure_file(Info.plist.in Info.plist)
 
 add_custom_command(OUTPUT TigerVNC-Native-${VERSION}.dmg
   COMMAND sh makemacapp
-  DEPENDS vncviewer makemacapp Info.plist)
+  DEPENDS vncviewer translations makemacapp Info.plist)
 add_custom_target(dmg DEPENDS TigerVNC-Native-${VERSION}.dmg)
 
 endif() # APPLE
